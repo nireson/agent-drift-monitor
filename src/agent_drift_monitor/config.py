@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import os
 import tomllib
+import typing
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 APP = "agent-drift-monitor"
 
-JUDGE_BACKENDS = ("claude-cli", "anthropic")
+JUDGE_BACKENDS = ("claude-cli", "anthropic", "openai")
+#: Friendly aliases accepted for ``judge``.
+JUDGE_ALIASES = {"ollama": "openai", "openai-compat": "openai"}
 INTERVENE_MODES = ("record", "tmux")
 
 
@@ -57,12 +60,17 @@ class Config:
     recent_window: int = 40  # events kept per agent
 
     # the judge
-    judge: str = "claude-cli"  # claude-cli | anthropic
+    judge: str = "claude-cli"  # claude-cli | anthropic | openai (alias: ollama)
     judge_model: str = "claude-haiku-5-5"
     judge_command: str = "claude"  # binary for the claude-cli backend
+    judge_base_url: str = "http://localhost:11434/v1"  # openai backend (Ollama by default)
+    judge_api_key_env: str = ""  # openai backend: env var holding a bearer token, if any
+    judge_reasoning_effort: str = "none"  # openai backend: "" to omit the parameter
     judge_timeout: float = 60.0
     judge_concurrency: int = 4
     min_confidence: float = 0.6  # ignore actionable verdicts below this
+    min_tool_calls: int = 2  # don't judge an agent until it has made this many tool calls
+    confirm_passes: int = 1  # actionable verdicts in a row needed before alerting/nudging
 
     # scope: substring matches against the agent's working directory
     watch_only: list[str] = field(default_factory=list)
@@ -101,28 +109,82 @@ class Config:
         return True
 
     def validate(self) -> None:
+        self.judge = JUDGE_ALIASES.get(self.judge, self.judge)
         if self.judge not in JUDGE_BACKENDS:
             raise ConfigError(f"judge must be one of {JUDGE_BACKENDS}, got {self.judge!r}")
         if self.intervene not in INTERVENE_MODES:
             raise ConfigError(f"intervene must be one of {INTERVENE_MODES}, got {self.intervene!r}")
         if self.judge_concurrency < 1:
             raise ConfigError("judge_concurrency must be >= 1")
+        if self.confirm_passes < 1:
+            raise ConfigError("confirm_passes must be >= 1")
+        if self.min_tool_calls < 0:
+            raise ConfigError("min_tool_calls must be >= 0")
+        if not 0.0 <= self.min_confidence <= 1.0:
+            raise ConfigError(f"min_confidence must be between 0 and 1, got {self.min_confidence}")
+        for name in (
+            "poll_interval",
+            "eval_interval",
+            "stall_seconds",
+            "forget_seconds",
+            "judge_timeout",
+        ):
+            if getattr(self, name) <= 0:
+                raise ConfigError(f"{name} must be > 0, got {getattr(self, name)}")
 
     def update(self, data: dict[str, Any]) -> None:
+        hints = typing.get_type_hints(type(self))
         known = {f.name for f in fields(self)}
         unknown = sorted(set(data) - known)
         if unknown:
             raise ConfigError(f"unknown config key(s): {', '.join(unknown)}")
         for key, value in data.items():
-            if key in ("claude_home", "state_dir"):
-                value = Path(value).expanduser()
-            setattr(self, key, value)
+            setattr(self, key, _coerce(key, value, hints[key]))
 
     @classmethod
     def load(cls, path: Path | None = None) -> Config:
+        """Load ``path``, or the default location.
+
+        A missing file is only fine for the implicit default
+        (``~/.config/...``). A path the user named, with ``--config`` or
+        ``DRIFT_MONITOR_CONFIG``, must exist: silently running on defaults
+        could send judge calls somewhere the user did not intend.
+        """
         cfg = cls()
+        explicit = path is not None or bool(os.environ.get("DRIFT_MONITOR_CONFIG"))
         path = path or default_config_path()
         if path.exists():
             cfg.update(tomllib.loads(path.read_text()))
+        elif explicit:
+            raise ConfigError(f"{path} not found")
         cfg.validate()
         return cfg
+
+
+def _coerce(key: str, value: Any, hint: Any) -> Any:
+    """Check a TOML value against the field's type. Ints are accepted for floats."""
+    if hint is Path:
+        if not isinstance(value, str):
+            raise ConfigError(f"{key} must be a path string, got {value!r}")
+        return Path(value).expanduser()
+    if hint is bool:
+        if not isinstance(value, bool):
+            raise ConfigError(f"{key} must be true or false, got {value!r}")
+        return value
+    if hint is float:
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ConfigError(f"{key} must be a number, got {value!r}")
+        return float(value)
+    if hint is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConfigError(f"{key} must be an integer, got {value!r}")
+        return value
+    if hint is str:
+        if not isinstance(value, str):
+            raise ConfigError(f"{key} must be a string, got {value!r}")
+        return value
+    if typing.get_origin(hint) is list:
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ConfigError(f"{key} must be a list of strings, got {value!r}")
+        return list(value)
+    return value  # pragma: no cover - every field type is handled above

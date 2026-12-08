@@ -2,7 +2,9 @@
 
 Each :meth:`Monitor.poll`:
 
-1. scans ``<claude_home>/projects/*/*.jsonl`` (a new file is a new agent),
+1. scans ``<claude_home>/projects/`` for transcripts (a new file is a new agent):
+   sessions live at ``<project>/<session>.jsonl`` and sub-agents, including
+   workflow agents, under ``<project>/<session>/subagents/**/agent-*.jsonl``,
 2. tails each transcript from its saved byte offset,
 3. recomputes each agent's coarse :class:`Status`,
 4. forgets agents that have been silent past the forget window.
@@ -31,8 +33,7 @@ class Monitor:
         self.agents: dict[str, Agent] = {}
 
     def _transcripts(self) -> Iterator[Path]:
-        if self.cfg.projects_dir.is_dir():
-            yield from sorted(self.cfg.projects_dir.glob("*/*.jsonl"))
+        yield from find_transcripts(self.cfg.projects_dir)
 
     def poll(self) -> dict[str, list[Event]]:
         """Run one scan. Returns ``{session_id: new_events}`` for agents that changed."""
@@ -46,6 +47,7 @@ class Monitor:
             agent = self.agents.get(sid)
             if agent is None:
                 agent = self.agents[sid] = Agent(session_id=sid, transcript=path)
+                agent.is_subagent = "subagents" in path.parts
             elif size < agent.offset:
                 agent.offset = 0  # truncated or replaced: start over
             if size == agent.offset:
@@ -103,9 +105,30 @@ class Monitor:
         for sid in stale:
             del self.agents[sid]
 
+    def unreadable(self) -> int:
+        """Transcripts that yielded no events and no goal (empty, partial or not ours)."""
+        return sum(1 for a in self.agents.values() if not a.readable)
+
     def watched_agents(self) -> list[Agent]:
-        """Agents in scope, most recently active first. Excludes our own judge calls."""
+        """Agents in scope, most recently active first.
+
+        Excludes our own judge calls and transcripts we could not read anything
+        from, so junk files don't show up as agents.
+        """
         agents = [
-            a for a in self.agents.values() if not a.is_judge and self.cfg.should_watch(a.cwd)
+            a
+            for a in self.agents.values()
+            if a.readable and not a.is_judge and self.cfg.should_watch(a.cwd)
         ]
         return sorted(agents, key=lambda a: a.last_activity, reverse=True)
+
+
+#: Files under projects/ that are not agent transcripts.
+NOT_TRANSCRIPTS = frozenset({"journal.jsonl"})
+
+
+def find_transcripts(projects_dir: Path) -> list[Path]:
+    """Every agent transcript under ``projects_dir``, sessions and sub-agents alike."""
+    if not projects_dir.is_dir():
+        return []
+    return sorted(p for p in projects_dir.rglob("*.jsonl") if p.name not in NOT_TRANSCRIPTS)

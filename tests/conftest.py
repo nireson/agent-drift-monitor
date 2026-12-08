@@ -26,7 +26,9 @@ class FakeClock:
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "claude"))
     monkeypatch.setenv("DRIFT_MONITOR_STATE", str(tmp_path / "state"))
-    monkeypatch.setenv("DRIFT_MONITOR_CONFIG", str(tmp_path / "config.toml"))
+    # No explicit config: the implicit default location is allowed to be missing.
+    monkeypatch.delenv("DRIFT_MONITOR_CONFIG", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
 
 
 @pytest.fixture

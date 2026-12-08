@@ -4,8 +4,11 @@
 * Linux: a systemd user unit in ``~/.config/systemd/user``.
 
 Both are optional. Service managers start processes with a minimal PATH, which
-is the usual reason a background job cannot find ``claude`` or ``tmux``, so the
-PATH of the shell that runs ``install-service`` is written into the service.
+is the usual reason a background job cannot find ``claude`` or ``tmux``. The
+service gets a small PATH: the system directories plus only the directories
+that hold the tools it needs, as found from the shell that runs
+``install-service``. The resolved ``claude_home`` and ``state_dir`` are written
+in too, so the service and ``drift-monitor status`` agree on where state lives.
 """
 
 from __future__ import annotations
@@ -38,8 +41,26 @@ def program_arguments(config_file: Path | None) -> list[str]:
     return [*argv, "watch"]
 
 
-def service_path() -> str:
-    return os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+SYSTEM_PATH = ("/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+
+
+def service_path(cfg: Config) -> str:
+    """System dirs plus the dirs of the tools the service runs, nothing else."""
+    dirs: list[str] = []
+    for tool in (cfg.judge_command, "tmux", "drift-monitor"):
+        if found := shutil.which(tool):
+            parent = str(Path(found).parent)
+            if parent not in dirs and parent not in SYSTEM_PATH:
+                dirs.append(parent)
+    return ":".join([*dirs, *SYSTEM_PATH])
+
+
+def service_env(cfg: Config) -> dict[str, str]:
+    return {
+        "PATH": service_path(cfg),
+        "CLAUDE_HOME": str(cfg.claude_home),
+        "DRIFT_MONITOR_STATE": str(cfg.state_dir),
+    }
 
 
 @dataclass
@@ -52,7 +73,7 @@ def launchd_plist(cfg: Config, config_file: Path | None) -> dict[str, Any]:
     return {
         "Label": LABEL,
         "ProgramArguments": program_arguments(config_file),
-        "EnvironmentVariables": {"PATH": service_path()},
+        "EnvironmentVariables": service_env(cfg),
         "RunAtLoad": True,
         "KeepAlive": True,
         "ProcessType": "Background",
@@ -61,13 +82,14 @@ def launchd_plist(cfg: Config, config_file: Path | None) -> dict[str, Any]:
     }
 
 
-def systemd_unit(config_file: Path | None) -> str:
+def systemd_unit(cfg: Config, config_file: Path | None) -> str:
+    env = "".join(f"Environment={shlex.quote(f'{k}={v}')}\n" for k, v in service_env(cfg).items())
     return (
         "[Unit]\n"
         "Description=agent-drift-monitor: supervise Claude Code sessions\n\n"
         "[Service]\n"
         f"ExecStart={shlex.join(program_arguments(config_file))}\n"
-        f"Environment={shlex.quote('PATH=' + service_path())}\n"
+        f"{env}"
         "Restart=on-failure\n"
         "RestartSec=10\n\n"
         "[Install]\n"
@@ -82,7 +104,7 @@ def render(cfg: Config, config_file: Path | None, platform: str = sys.platform) 
     if platform.startswith("linux"):
         config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         return ServiceFile(
-            config_home / "systemd" / "user" / UNIT, systemd_unit(config_file).encode()
+            config_home / "systemd" / "user" / UNIT, systemd_unit(cfg, config_file).encode()
         )
     raise ServiceError(f"no service backend for platform {platform!r}")
 

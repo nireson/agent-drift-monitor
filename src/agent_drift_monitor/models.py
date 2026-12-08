@@ -59,6 +59,9 @@ class Evaluation:
     reasoning: str
     nudge: str | None = None
     at: float = field(default_factory=time.time)
+    # Token usage when the backend reports it (OpenAI-compatible and API judges).
+    tokens_in: int | None = None
+    tokens_out: int | None = None
 
     @property
     def actionable(self) -> bool:
@@ -89,6 +92,8 @@ class Agent:
     recent: list[Event] = field(default_factory=list)
     last_eval: Evaluation | None = None
     eval_signature: str = ""  # hash of the activity last judged
+    actionable_streak: int = 0  # consecutive actionable verdicts (for confirm_passes)
+    flagged: bool = False  # we alerted or nudged, and it has not recovered yet
 
     @property
     def goal(self) -> str:
@@ -97,7 +102,16 @@ class Agent:
     @property
     def label(self) -> str:
         project = Path(self.cwd).name if self.cwd else "?"
-        return f"{project}:{self.session_id[:8]}"
+        return f"{project}:{self.session_id.removeprefix('agent-')[:8]}"
+
+    @property
+    def readable(self) -> bool:
+        """True once we have parsed anything useful out of the transcript."""
+        return bool(self.recent or self.goal_prompt or self.last_activity)
+
+    @property
+    def tool_calls(self) -> int:
+        return sum(1 for e in self.recent if e.kind == "tool_use")
 
     def idle_seconds(self, now: float | None = None) -> float:
         if not self.last_activity:
@@ -117,4 +131,5 @@ class Agent:
             "idle_seconds": round(self.idle_seconds(now), 1),
             "recent": [asdict(e) for e in self.recent[-8:]],
             "last_eval": self.last_eval.to_dict() if self.last_eval else None,
+            "flagged": self.flagged,
         }

@@ -30,7 +30,20 @@ def test_load_toml(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "body", ['judge = "gpt"', 'intervene = "email"', "judge_concurrency = 0", "typo_key = 1"]
+    "body",
+    [
+        'judge = "gpt"',
+        'intervene = "email"',
+        "judge_concurrency = 0",
+        "typo_key = 1",
+        'poll_interval = "fast"',
+        "min_confidence = 5",
+        "eval_interval = 0",
+        'notify = "yes"',
+        "ignore = [1, 2]",
+        "judge_concurrency = 2.5",
+        "confirm_passes = 0",
+    ],
 )
 def test_invalid_config_is_rejected(tmp_path: Path, body: str) -> None:
     path = tmp_path / "config.toml"
@@ -52,3 +65,25 @@ def test_should_watch() -> None:
     cfg.watch_only = ["/work/"]
     assert not cfg.should_watch("/home/dev/app")
     assert cfg.should_watch("/work/app")
+
+
+def test_explicit_missing_config_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="not found"):
+        Config.load(tmp_path / "nope.toml")
+
+
+def test_env_named_missing_config_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DRIFT_MONITOR_CONFIG", str(tmp_path / "nope.toml"))
+    with pytest.raises(ConfigError, match="not found"):
+        Config.load()
+
+
+def test_ollama_alias_and_int_for_float(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('judge = "ollama"\njudge_model = "qwen3.5:9b"\njudge_timeout = 30\n')
+    cfg = Config.load(path)
+    assert cfg.judge == "openai"
+    assert cfg.judge_timeout == 30.0
+    assert isinstance(cfg.judge_timeout, float)

@@ -103,3 +103,48 @@ def test_scope_filters(cfg: Config, clock: FakeClock, writer_factory) -> None:
 def test_missing_projects_dir(tmp_path) -> None:
     cfg = Config(claude_home=tmp_path / "nope", state_dir=tmp_path / "state")
     assert Monitor(cfg).poll() == {}
+
+
+def test_finds_nested_subagent_and_workflow_transcripts(
+    cfg: Config, clock: FakeClock, writer_factory
+) -> None:
+    """Current Claude Code layout: <project>/<session>/subagents/[workflows/wf_*/]agent-*.jsonl."""
+    parent = writer_factory("/home/dev/projects/app", session_id="aaaa1111-0000")
+    parent.user("Ship the release notes", T0)
+    session_dir = parent.path.parent / parent.session_id
+
+    sub = writer_factory("/home/dev/projects/app", session_id="agent-b2c3d4e5f6")
+    sub.user("Summarise the changelog", T0)
+    nested = session_dir / "subagents" / f"{sub.session_id}.jsonl"
+    nested.parent.mkdir(parents=True)
+    sub.path.rename(nested)
+
+    wf = writer_factory("/home/dev/projects/app", session_id="agent-c9d8e7f6a5")
+    wf.user("Check links in the docs", T0)
+    deep = session_dir / "subagents" / "workflows" / "wf_01" / f"{wf.session_id}.jsonl"
+    deep.parent.mkdir(parents=True)
+    wf.path.rename(deep)
+
+    (cfg.projects_dir / "journal.jsonl").write_text('{"not": "a transcript"}\n')
+
+    mon = Monitor(cfg, clock=clock)
+    mon.poll()
+    by_id = {a.session_id: a for a in mon.watched_agents()}
+    assert set(by_id) == {"aaaa1111-0000", "agent-b2c3d4e5f6", "agent-c9d8e7f6a5"}
+    assert not by_id["aaaa1111-0000"].is_subagent
+    assert by_id["agent-b2c3d4e5f6"].is_subagent
+    assert by_id["agent-c9d8e7f6a5"].is_subagent
+    assert by_id["agent-b2c3d4e5f6"].label == "app:b2c3d4e5"
+    assert by_id["agent-c9d8e7f6a5"].goal == "Check links in the docs"
+
+
+def test_unreadable_transcripts_are_hidden(cfg: Config, clock: FakeClock, writer_factory) -> None:
+    good = writer_factory()
+    good.user("Do the work", T0)
+    project = good.path.parent
+    (project / "empty.jsonl").write_text("")
+    (project / "garbage.jsonl").write_bytes(b"\x00\xffnot json\n")
+    mon = Monitor(cfg, clock=clock)
+    mon.poll()
+    assert [a.session_id for a in mon.watched_agents()] == [good.session_id]
+    assert mon.unreadable() == 2
