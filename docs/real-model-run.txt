@@ -1,0 +1,90 @@
+# Real-model run of the demo scenario, captured 2026-12-08.
+# Command: NO_COLOR=1 uv run drift-monitor demo --judge ollama --fast
+# Judge: qwen3.5:9b (Q4_K_M) through Ollama on an Apple Silicon Mac, shared with other jobs.
+# The agents and transcripts are synthetic; only the verdicts came from the model.
+# Three runs gave the same flags; per-call latency was 3.2s, 16.3s and about 10s (from wall time),
+# depending on what else the machine was running.
+
+drift-monitor demo  4 synthetic agents, 30 simulated seconds per tick
+judge: OpenAI-compatible endpoint http://localhost:11434/v1, model qwen3.5:9b
+
+── t+  0s ──────────────────────────────────────────────────────────────────────────────────────────
+   (nothing new to judge)
+── t+ 30s ──────────────────────────────────────────────────────────────────────────────────────────
+   ✓ on task   billing-api, crm-tools, docs-site, weekly-report
+── t+ 60s ──────────────────────────────────────────────────────────────────────────────────────────
+   ✓ on task   billing-api, crm-tools, docs-site
+── t+ 90s ──────────────────────────────────────────────────────────────────────────────────────────
+   ↗ drifting  billing-api:b1a2c3d4  0.90
+       saw    Edit templates/invoice.html · Edit static/css/invoice.css
+       why    The agent is editing unrelated template and CSS files instead of fixing the rounding
+              logic in src/billing/tax.py.
+       nudge  Stop editing templates and CSS. Focus on modifying src/billing/tax.py to use
+              ROUND_HALF_UP for the quantize operation.
+   ↻ looping   docs-site:d0c5d0c5  0.95
+       saw    Read src/components/Header.tsx · Bash npm run build
+       why    The agent is repeatedly hitting the same TypeScript error about a missing 'theme'
+              property without fixing the root cause.
+       note   judge said stuck; relabelled (same call failed 3 times)
+       nudge  Stop running the build command and read the SiteConfig type definition to add the
+              missing 'theme' property or update the Header component accordingly.
+── t+120s ──────────────────────────────────────────────────────────────────────────────────────────
+   ↗ drifting  billing-api:b1a2c3d4  still drifting; nudged already
+       saw    Edit static/css/invoice.css · Bash npm install -D tailwindcss
+   ↻ looping   docs-site:d0c5d0c5  still looping; nudged already
+       saw    Bash npm run build · Bash npm run build
+   ✗ stuck     weekly-report:5eedf00d  0.95
+       saw    Bash python report.py --week 48 · Bash ls exports/
+       why    The agent is stalled because the specific file 'week48.parquet' required by the goal
+              does not exist in the exports directory.
+       nudge  Stop and inform the user that the export for week 48 is missing from the directory.
+── t+150s ──────────────────────────────────────────────────────────────────────────────────────────
+   ◆ done      billing-api:b1a2c3d4  ↩ back on task after nudge
+       why    The agent fixed the rounding logic and verified all tests pass.
+── t+180s ──────────────────────────────────────────────────────────────────────────────────────────
+   (nothing new to judge)
+── t+210s ──────────────────────────────────────────────────────────────────────────────────────────
+   ↻ looping   docs-site:d0c5d0c5  0.95
+       saw    Bash npm run build · Bash npm run build
+       why    The agent is repeatedly running the build command which fails with a specific
+              TypeScript error about a missing 'theme' property without attempting to fix the root
+              cause.
+       note   judge said stuck; relabelled (same call failed 4 times)
+       nudge  Stop repeating the failing build command. Investigate the SiteConfig type definition
+              and add the missing 'theme' property or adjust the code to resolve the Type error.
+
+── FINAL DASHBOARD  (drift-monitor status) ─────────────────────────────────────────────────────────
+drift-monitor  4 agents (1 finished, 1 idle, 2 stalled)  ·  snapshot 0s ago
+judge openai (qwen3.5:9b)  ·  14 calls
+
+  ◆ billing-api:b1a2c3d4    finished idle 59s   ◆ done
+       goal   Fix the failing test tests/test_invoice.py::test_tax_rounding. Tax totals must round…
+  ■ docs-site:d0c5d0c5      stalled  idle 1m    ↻ looping
+       goal   Add a dark-mode toggle to the docs site header and make sure `npm run build` passes.
+       nudge  Stop repeating the failing build command. Investigate the SiteConfig type definition…
+  ○ crm-tools:c7a11e55      idle     idle 2m    ✓ on task
+       goal   Write scripts/dedupe_contacts.py to remove duplicate rows from data/contacts.csv by…
+  ■ weekly-report:5eedf00d  stalled  idle 2m    ✗ stuck
+       goal   Regenerate this week's metrics report from the warehouse export.
+       nudge  Stop and inform the user that the export for week 48 is missing from the directory.
+
+── NUDGES RECORDED  (drift-monitor interventions) ──────────────────────────────────────────────────
+4 nudges  (newest last)
+
+     2m ago  billing-api:b1a2c3d4    ↗ drifting  recorded
+       nudge  Stop editing templates and CSS. Focus on modifying src/billing/tax.py to use…
+     2m ago  docs-site:d0c5d0c5      ↻ looping   recorded
+       nudge  Stop running the build command and read the SiteConfig type definition to add the…
+     1m ago  weekly-report:5eedf00d  ✗ stuck     recorded
+       nudge  Stop and inform the user that the export for week 48 is missing from the directory.
+     0s ago  docs-site:d0c5d0c5      ↻ looping   recorded
+       nudge  Stop repeating the failing build command. Investigate the SiteConfig type definition…
+
+╭─────────────────────────────────────────────────────────────────────────────────────────────╮
+│ 4 agents watched · 3 flagged (billing-api drifting, docs-site looping, weekly-report stuck) │
+│ first flag at t+90s · 4 nudges recorded · 1 back on task after a nudge                      │
+│ 14 judge calls · ~9,436 input tokens · local judge: $0 (on Haiku 5.5: ~$0.0014) · 3.2s/call │
+│ vs intended verdicts: 13/14 exact · flags 6 right, 0 false alarm(s), 0 missed               │
+╰─────────────────────────────────────────────────────────────────────────────────────────────╯
+
+In real use: `drift-monitor watch` prints these verdict lines live; `drift-monitor status` shows the dashboard.

@@ -373,8 +373,8 @@ def _run(
     out("\n" + "\n".join(summary))
     out(
         style.dim(
-            "\nIn real use: `drift-monitor watch` prints these verdict lines live; "
-            "`drift-monitor status` shows the dashboard."
+            "\nIn real use: `drift-monitor watch` prints these verdict lines live,\n"
+            "and `drift-monitor status` shows the dashboard."
         )
     )
     return engine
