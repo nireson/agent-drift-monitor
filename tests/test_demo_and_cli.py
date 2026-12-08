@@ -28,13 +28,29 @@ def test_demo_flags_each_problem_agent(tmp_path: Path) -> None:
     nudged = [r["label"].split(":")[0] for r in read_interventions(engine.cfg.interventions_file)]
     assert nudged == ["billing-api", "docs-site", "weekly-report", "docs-site"]
     output = "\n".join(lines)
-    assert "drifting" in output and "nudge held back" in output
+    assert "drifting" in output and "nudged already" in output
+    assert "back on task after nudge" in output
+    assert "3 flagged" in output and "first flag at t+90s" in output
 
 
 def test_cli_demo_runs(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["demo", "--fast"]) == 0
     out = capsys.readouterr().out
-    assert "judge=scripted" in out and "interventions (4 shown" in out
+    assert "judge: scripted" in out and "4 nudges" in out and "judge calls" in out
+
+
+def test_cli_demo_reports_judge_failures(tmp_path: Path, capsys) -> None:
+    conf = tmp_path / "x.toml"
+    conf.write_text('judge_command = "/nonexistent/claude"\n')
+    assert cli.main(["--config", str(conf), "demo", "--judge", "claude-cli", "--fast"]) == 0
+    out = capsys.readouterr().out
+    assert "judge failed" in out and "could not run" in out
+    assert "failed" in out.split("judge calls")[-1]
+
+
+def test_cli_missing_explicit_config(tmp_path: Path, capsys) -> None:
+    assert cli.main(["--config", str(tmp_path / "nope.toml"), "doctor"]) == 2
+    assert "not found" in capsys.readouterr().err
 
 
 def test_cli_status_without_snapshot(capsys: pytest.CaptureFixture[str]) -> None:

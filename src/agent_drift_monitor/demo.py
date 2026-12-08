@@ -12,8 +12,11 @@ monitor, judge pass, notifier and intervener that ``drift-monitor watch``
 uses. Time is simulated so the whole thing takes a few seconds.
 
 By default the judge is :class:`ScriptedJudge` (offline, free, deterministic).
-Pass ``--judge claude-cli`` or ``--judge anthropic`` to have a real model judge
-the same synthetic sessions.
+Pass ``--judge ollama`` (a local model), ``--judge claude-cli`` or
+``--judge anthropic`` to have a real model judge the same synthetic sessions.
+With a real judge, each verdict is also scored against the scenario's intended
+verdict (the scripted judge's answer for the same prompt), so the summary shows
+exact matches, false alarms and missed flags.
 """
 
 from __future__ import annotations
@@ -26,12 +29,22 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
-from .dashboard import render_interventions, render_status, use_color
+from .cost import cost_line
+from .dashboard import (
+    Style,
+    render_interventions,
+    render_judgements,
+    render_status,
+    rule,
+    term_width,
+    use_color,
+)
 from .engine import Engine
 from .intervention import Intervener, read_interventions
 from .judges import Judge
+from .judges.prompt import build_prompt
 from .judges.scripted import Rule, ScriptedJudge
-from .models import Verdict
+from .models import ACTIONABLE, Verdict
 from .notify import Notifier
 from .synthetic import TranscriptWriter
 
@@ -311,10 +324,17 @@ def _run(
     for s in scripts:
         s.writer = TranscriptWriter(cfg.projects_dir, s.cwd, s.session_id, s.branch, s.sidechain)
 
-    color = use_color()
-    model_note = "" if judge.name == "scripted" else f", model={cfg.judge_model}"
-    out(f"drift-monitor demo: 4 synthetic agents, judge={judge.name}{model_note}\n")
+    style = Style(use_color())
+    width = term_width()
+    out(style.bold("drift-monitor demo") + "  4 synthetic agents, 30 simulated seconds per tick")
+    out(style.dim(f"judge: {_judge_note(judge, cfg)}") + "\n")
     ticks = max(len(s.steps) for s in scripts) + 2  # two quiet ticks to show stalls
+    first_flag: int | None = None
+    flagged: dict[str, str] = {}
+    recovered: set[str] = set()
+    # With a real model, score each verdict against the scenario's intended one.
+    truth = None if judge.name == "scripted" else ScriptedJudge(scripted_rules(), window=10)
+    score = Score()
     for tick in range(ticks):
         clock.now = DEMO_START + tick * TICK_SECONDS
         for s in scripts:
@@ -323,39 +343,116 @@ def _run(
                     s.writer.step(action, clock.now)
         engine.monitor.poll()
         results = engine.judge_pass()
-        out(f"-- t+{int(tick * TICK_SECONDS)}s " + "-" * 50)
+        out(rule(f"t+{int(tick * TICK_SECONDS):>3}s", style, width))
         if not results:
-            out("   (no changes worth judging)")
+            out(style.dim("   (nothing new to judge)"))
+        for line in render_judgements(results, style, width):
+            out(line)
         for r in results:
-            ev = r.evaluation
-            line = f"   {r.agent.label:<24} {ev.verdict.value:<9} ({ev.confidence:.2f})"
-            out(_color_line(line, ev.verdict, color))
-            if ev.actionable:
-                out(f"      why:   {ev.reasoning}")
-            if r.intervention:
-                out(f"      nudge: {r.intervention.nudge}")
-            elif ev.actionable:
-                out("      (nudge held back: this agent was nudged recently)")
+            name = r.agent.label.split(":")[0]
+            if r.acted:
+                first_flag = tick if first_flag is None else first_flag
+                flagged.setdefault(name, r.evaluation.verdict.value if r.evaluation else "")
+            if r.recovered:
+                recovered.add(name)
+            if truth and r.evaluation:
+                expected = truth.judge(build_prompt(r.agent, clock.now))
+                if expected:
+                    score.add(expected.verdict, r.evaluation.verdict)
         if delay:
             time.sleep(delay)
 
     engine.write_status()
-    out("\n" + render_status(engine.snapshot(), color=color, now=clock.now))
+    snap = engine.snapshot()
+    out("\n" + rule("FINAL DASHBOARD  (drift-monitor status)", style, width))
+    out(render_status(snap, color=style.color, now=clock.now, width=width))
     rows = read_interventions(cfg.interventions_file)
-    out("\n" + render_interventions(rows, now=clock.now))
+    out("\n" + rule("NUDGES RECORDED  (drift-monitor interventions)", style, width))
+    out(render_interventions(rows, now=clock.now, color=style.color, width=width))
+    summary = _summary(engine, judge, first_flag, flagged, recovered, len(rows), style, score)
+    out("\n" + "\n".join(summary))
     out(
-        "\nIn real use: `drift-monitor watch`, then `drift-monitor status` and "
-        "`drift-monitor interventions`."
+        style.dim(
+            "\nIn real use: `drift-monitor watch` prints these verdict lines live; "
+            "`drift-monitor status` shows the dashboard."
+        )
     )
     return engine
 
 
+@dataclass
+class Score:
+    """A real judge's verdicts against the scenario's intended ones."""
+
+    total: int = 0
+    exact: int = 0
+    tp: int = 0  # flagged, and should have been
+    fp: int = 0  # flagged, but should not have been
+    fn: int = 0  # missed a flag
+
+    def add(self, expected: Verdict, got: Verdict) -> None:
+        self.total += 1
+        self.exact += expected is got
+        want, have = expected in ACTIONABLE, got in ACTIONABLE
+        self.tp += want and have
+        self.fp += have and not want
+        self.fn += want and not have
+
+    def line(self) -> str:
+        return (
+            f"vs intended verdicts: {self.exact}/{self.total} exact · "
+            f"flags {self.tp} right, {self.fp} false alarm(s), {self.fn} missed"
+        )
+
+
+def _judge_note(judge: Judge, cfg: Config) -> str:
+    if judge.name == "scripted":
+        return "scripted (canned verdicts, offline, $0). Try --judge ollama for a real model."
+    model = getattr(judge, "model", cfg.judge_model)
+    if base := getattr(judge, "base_url", None):
+        return f"OpenAI-compatible endpoint {base}, model {model}"
+    return f"{judge.name}, model {model}"
+
+
+def _summary(
+    engine: Engine,
+    judge: Judge,
+    first_flag: int | None,
+    flagged: dict[str, str],
+    recovered: set[str],
+    nudges: int,
+    style: Style,
+    score: Score | None = None,
+) -> list[str]:
+    st = engine.stats
+    kinds = ", ".join(f"{name} {v}" for name, v in flagged.items())
+    lines = [
+        f"{len(engine.monitor.watched_agents())} agents watched · {len(flagged)} flagged"
+        + (f" ({kinds})" if kinds else ""),
+        (
+            f"first flag at t+{int(first_flag * TICK_SECONDS)}s"
+            if first_flag is not None
+            else "no agent flagged"
+        )
+        + f" · {nudges} nudges recorded"
+        + (f" · {len(recovered)} back on task after a nudge" if recovered else ""),
+        f"{st.calls} judge calls"
+        + (f" ({st.errors} failed)" if st.errors else "")
+        + f" · ~{st.est_tokens_in:,} input tokens"
+        + f" · {cost_line(judge, st)}",
+    ]
+    if judge.name != "scripted" and st.calls:
+        lines[-1] += f" · {st.seconds / st.calls:.1f}s/call"
+    if score and score.total:
+        lines.append(score.line())
+    inner = max(len(x) for x in lines)
+    box = ["╭" + "─" * (inner + 2) + "╮"]
+    box += [f"│ {x:<{inner}} │" for x in lines]
+    box.append("╰" + "─" * (inner + 2) + "╯")
+    if st.errors:
+        box[3] = box[3].replace(f"({st.errors} failed)", style.red(f"({st.errors} failed)"))
+    return [style.bold(b) if i in (0, len(box) - 1) else b for i, b in enumerate(box)]
+
+
 def _no_sender(title: str, message: str) -> None:
     return None
-
-
-def _color_line(line: str, verdict: Verdict, color: bool) -> str:
-    if not color:
-        return line
-    code = {"drifting": "33", "looping": "33", "stuck": "31"}.get(verdict.value)
-    return f"\033[{code}m{line}\033[0m" if code else line

@@ -8,14 +8,27 @@ import logging
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from . import __version__
-from .config import JUDGE_BACKENDS, Config, ConfigError, default_config_path
-from .dashboard import fmt_age, render_interventions, render_status, use_color
+from .config import JUDGE_ALIASES, JUDGE_BACKENDS, Config, ConfigError, default_config_path
+from .dashboard import (
+    Style,
+    fmt_age,
+    render_interventions,
+    render_judgements,
+    render_status,
+    shorten,
+    term_width,
+    use_color,
+)
 from .intervention import read_interventions
-from .monitor import Monitor
+from .monitor import Monitor, find_transcripts
+
+#: Used by ``demo --judge ollama`` when no model is given.
+DEFAULT_LOCAL_MODEL = "qwen3.5:9b"
 
 Command = Callable[[Config, argparse.Namespace], int]
 
@@ -31,15 +44,30 @@ def _setup_logging(cfg: Config, verbose: bool) -> None:
 
 
 def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
-    from .engine import Engine
+    from .engine import Engine, Judgement
+    from .judges import JudgeError, make_judge
 
     _setup_logging(cfg, args.verbose)
+    try:
+        judge = make_judge(cfg)
+    except JudgeError as exc:
+        print(f"judge error: {exc}", file=sys.stderr)
+        return 2
+    style = Style(use_color())
+
+    def show(results: list[Judgement]) -> None:
+        if not results:
+            return
+        print(style.dim(f"── {time.strftime('%H:%M:%S')} ".ljust(term_width(), "─")))
+        for line in render_judgements(results, style):
+            print(line, flush=True)
+
     print(f"watching  {cfg.projects_dir}")
     print(f"judge     {cfg.judge} ({cfg.judge_model}), every {int(cfg.eval_interval)}s")
     print(f"status    {cfg.status_file}")
     print(f"log       {cfg.log_file}")
-    print("Ctrl-C to stop.\n")
-    Engine(cfg).run()
+    print("Verdicts print here as they arrive. Ctrl-C to stop.\n")
+    Engine(cfg, judge=judge, on_judgements=show).run()
     return 0
 
 
@@ -59,29 +87,52 @@ def cmd_agents(cfg: Config, args: argparse.Namespace) -> int:
     if not agents:
         print(f"No agent transcripts found under {cfg.projects_dir}")
         return 0
+    counts: dict[str, int] = {}
+    for a in agents:
+        counts[a.status.value] = counts.get(a.status.value, 0) + 1
+    subs = sum(a.is_subagent for a in agents)
+    summary = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()))
+    noun = "agent" if len(agents) == 1 else "agents"
+    print(f"{len(agents)} {noun} ({summary}); {subs} sub-agent(s)")
+    if hidden := monitor.unreadable():
+        print(f"{hidden} unreadable transcript(s) hidden")
+    print()
+    label_w = max(len(a.label) for a in agents)
+    width = term_width()
     for a in agents:
         kind = "sub-agent" if a.is_subagent else "session"
-        print(f"{a.label:<28} {a.status.value:<8} idle {fmt_age(a.idle_seconds()):<6} {kind}")
-        print(f"    goal: {a.goal[:100]}")
+        print(
+            f"{a.label:<{label_w}}  {a.status.value:<8} idle {fmt_age(a.idle_seconds()):<6} {kind}"
+        )
+        goal = a.goal if args.verbose else shorten(a.goal, width - 10)
+        print(f"    goal: {goal}")
     return 0
 
 
 def cmd_interventions(cfg: Config, args: argparse.Namespace) -> int:
     rows = read_interventions(cfg.interventions_file, limit=args.limit)
-    print(render_interventions(rows, verbose=args.verbose))
+    print(render_interventions(rows, verbose=args.verbose, color=use_color()))
     return 0
 
 
 def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
     from .demo import run_demo
-    from .judges import AnthropicJudge, ClaudeCliJudge, Judge
+    from .judges import Judge, JudgeError, make_judge
 
-    model = args.model or cfg.judge_model
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     judge: Judge | None = None
-    if args.judge == "claude-cli":
-        judge = ClaudeCliJudge(model=model, command=cfg.judge_command, timeout=cfg.judge_timeout)
-    elif args.judge == "anthropic":
-        judge = AnthropicJudge(model=model, timeout=cfg.judge_timeout)
+    model = args.model
+    if args.judge != "scripted":
+        cfg.judge = args.judge
+        try:
+            cfg.validate()
+            if cfg.judge == "openai" and not model and cfg.judge_model.startswith("claude"):
+                model = DEFAULT_LOCAL_MODEL
+            judge = make_judge(cfg, model=model)
+        except (ConfigError, JudgeError) as exc:
+            print(f"judge error: {exc}", file=sys.stderr)
+            return 2
     run_demo(
         judge=judge,
         delay=0.0 if args.fast else args.delay,
@@ -99,14 +150,29 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
     def check(label: str, good: bool, detail: str = "") -> None:
         nonlocal ok
         ok = ok and good
-        print(f"  {'ok ' if good else 'FAIL'} {label}{'  ' + detail if detail else ''}")
+        print(f"  {'ok  ' if good else 'FAIL'} {label:<34} {detail}".rstrip())
 
     print(f"drift-monitor {__version__} doctor\n")
     pdir = cfg.projects_dir
-    count = len(list(pdir.glob("*/*.jsonl"))) if pdir.is_dir() else 0
+    found = find_transcripts(pdir)
+    subs = sum("subagents" in p.parts for p in found)
     check("projects dir exists", pdir.is_dir(), str(pdir))
-    check("transcripts found", count > 0, f"{count} transcript(s)")
-    if cfg.judge == "claude-cli":
+    check("transcripts found", bool(found), f"{len(found)} ({subs} sub-agent)")
+    if cfg.judge == "openai":
+        import urllib.request
+
+        url = cfg.judge_base_url.rstrip("/") + "/models"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                ids = [m.get("id") for m in json.loads(resp.read()).get("data", [])]
+            check(
+                f"model {cfg.judge_model} at {cfg.judge_base_url}",
+                cfg.judge_model in ids,
+                "available" if cfg.judge_model in ids else f"not in {len(ids)} served models",
+            )
+        except (OSError, ValueError) as exc:
+            check(f"judge endpoint {cfg.judge_base_url}", False, str(exc))
+    elif cfg.judge == "claude-cli":
         try:
             v = subprocess.run(
                 [cfg.judge_command, "--version"], capture_output=True, text=True, timeout=10
@@ -176,7 +242,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add(name: str, fn: Command, help_: str) -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_, description=help_)
-        sp.add_argument("-v", "--verbose", action="store_true")
+        sp.add_argument(
+            "-v", "--verbose", action="store_true", help="full text, recent events and logging"
+        )
         sp.set_defaults(func=fn)
         return sp
 
@@ -189,11 +257,15 @@ def build_parser() -> argparse.ArgumentParser:
     demo = add("demo", cmd_demo, "replay synthetic drifting agents through the pipeline")
     demo.add_argument(
         "--judge",
-        choices=("scripted", *JUDGE_BACKENDS),
+        choices=("scripted", *JUDGE_BACKENDS, *JUDGE_ALIASES),
         default="scripted",
-        help="scripted = offline canned verdicts (default); others call a real model",
+        help="scripted = offline canned verdicts (default); ollama/openai = a local or "
+        "OpenAI-compatible model; claude-cli/anthropic = Claude",
     )
-    demo.add_argument("--model", help="judge model (default: judge_model from config)")
+    demo.add_argument(
+        "--model",
+        help=f"judge model (default: judge_model from config; {DEFAULT_LOCAL_MODEL} for ollama)",
+    )
     demo.add_argument("--delay", type=float, default=0.6, help="seconds between ticks")
     demo.add_argument("--fast", action="store_true", help="no pauses between ticks")
     demo.add_argument("--notify", action="store_true", help="show desktop notifications")
