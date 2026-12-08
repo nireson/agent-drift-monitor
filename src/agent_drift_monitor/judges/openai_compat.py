@@ -94,6 +94,28 @@ class OpenAICompatJudge:
             body["reasoning_effort"] = self.reasoning_effort
         return body
 
+    def preflight(self, timeout: float = 5.0) -> str | None:
+        """Check the endpoint serves ``model``. Returns a problem, or None if fine.
+
+        One cheap ``GET /models`` before a run turns "every call failed with
+        HTTP 404" into a single message that says what to do.
+        """
+        url = f"{self.base_url}/models"
+        try:
+            req = urllib.request.Request(url, headers=self.headers())
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                ids = [m.get("id") for m in json.loads(resp.read()).get("data", [])]
+        except JudgeError as exc:
+            return str(exc)
+        except (OSError, ValueError) as exc:
+            return f"cannot reach {url}: {getattr(exc, 'reason', exc)}"
+        if self.model not in ids:
+            hint = ""
+            if ":11434" in self.base_url:
+                hint = f"; run: ollama pull {self.model}"
+            return f"model {self.model} is not served at {self.base_url}{hint}"
+        return None
+
     def headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
         if self.api_key_env:

@@ -54,6 +54,9 @@ def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
         print(f"judge error: {exc}", file=sys.stderr)
         return 2
     style = Style(use_color())
+    # Under launchd/systemd stdout is a file; flush every line so the log is live.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
 
     def show(results: list[Judgement]) -> None:
         if not results:
@@ -66,6 +69,8 @@ def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
     print(f"judge     {cfg.judge} ({cfg.judge_model}), every {int(cfg.eval_interval)}s")
     print(f"status    {cfg.status_file}")
     print(f"log       {cfg.log_file}")
+    if problem := _preflight(judge):
+        print(style.red(f"warning   {problem}"))
     print("Verdicts print here as they arrive. Ctrl-C to stop.\n")
     Engine(cfg, judge=judge, on_judgements=show).run()
     return 0
@@ -106,6 +111,8 @@ def cmd_agents(cfg: Config, args: argparse.Namespace) -> int:
         )
         goal = a.goal if args.verbose else shorten(a.goal, width - 10)
         print(f"    goal: {goal}")
+        if args.verbose and a.parent_id:
+            print(f"    parent session: {a.parent_id[:8]}")
     return 0
 
 
@@ -133,13 +140,92 @@ def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
         except (ConfigError, JudgeError) as exc:
             print(f"judge error: {exc}", file=sys.stderr)
             return 2
-    run_demo(
+        if problem := _preflight(judge):
+            print(f"judge error: {problem}", file=sys.stderr)
+            return 2
+    engine = run_demo(
         judge=judge,
         delay=0.0 if args.fast else args.delay,
         notify=args.notify,
         judge_model=model,
     )
-    return 0
+    st = engine.stats
+    return 1 if st.calls and st.errors == st.calls else 0
+
+
+def _preflight(judge: object) -> str | None:
+    """A judge's own setup check, when it has one (the OpenAI-compatible judge does)."""
+    check = getattr(judge, "preflight", None)
+    return check() if callable(check) else None
+
+
+def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
+    """One judge pass over the most recently active agents, with no side effects."""
+    from .cost import haiku_dollars
+    from .engine import Engine
+    from .intervention import Intervener
+    from .judges import JudgeError, ScriptedJudge, make_judge
+    from .notify import Notifier
+
+    class _Quiet(Intervener):
+        def intervene(self, agent, ev):  # type: ignore[no-untyped-def]
+            return None  # check never records or sends a nudge
+
+    if args.dry_run:
+        judge = ScriptedJudge([])  # never called
+    else:
+        try:
+            judge = make_judge(cfg)
+        except JudgeError as exc:
+            print(f"judge error: {exc}", file=sys.stderr)
+            return 2
+        if problem := _preflight(judge):
+            print(f"judge error: {problem}", file=sys.stderr)
+            return 2
+    engine = Engine(
+        cfg, judge=judge, notifier=Notifier(cfg, sender=lambda *_: None), intervener=_Quiet(cfg)
+    )
+    engine.monitor.poll()
+    watched = engine.monitor.watched_agents()
+    ready = engine.judgeable()
+    chosen = ready[: args.limit]
+    style = Style(use_color())
+    print(
+        f"{len(watched)} agents visible · {len(ready)} would be judged "
+        f"(active or stalled, quiet < {fmt_age(cfg.judge_max_idle)}) · checking {len(chosen)}"
+    )
+    if not chosen:
+        print("Nothing to judge right now.")
+        return 0
+    if args.dry_run:
+        from .judges.prompt import SYSTEM_PROMPT, build_prompt
+
+        now = time.time()
+        total = 0
+        label_w = max(len(a.label) for a in chosen)
+        for a in chosen:
+            tokens = (len(SYSTEM_PROMPT) + len(build_prompt(a, now))) // 4
+            total += tokens
+            print(f"  {a.label:<{label_w}}  {a.status.value:<8} ~{tokens:,} tokens")
+        dollars = haiku_dollars(total, 80 * len(chosen))
+        print(
+            f"\n{len(chosen)} calls, ~{total:,} input tokens (about 4 chars/token); "
+            f"~${dollars:.4f} at Haiku 5.5 prices, $0 on a local model. Nothing was sent."
+        )
+        return 0
+    print(style.dim(f"judge {engine.judge_label} · nothing is recorded or sent\n"))
+    started = time.monotonic()
+    results = engine.judge_pass(chosen)
+    for line in render_judgements(results, style, suggest=True):
+        print(line)
+    st = engine.stats
+    print(
+        style.dim(
+            f"\n{st.calls} calls in {time.monotonic() - started:.0f}s "
+            f"({st.errors} failed) · ~{st.est_tokens_in:,} input tokens"
+        )
+    )
+    return 1 if st.errors == st.calls else 0
 
 
 def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
@@ -206,7 +292,9 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_install_service(cfg: Config, args: argparse.Namespace) -> int:
     from . import service
 
-    config_file = args.config or default_config_path()
+    # The service starts in / with a bare environment, so the config path must
+    # be absolute and is passed with --config (DRIFT_MONITOR_CONFIG included).
+    config_file = (args.config or default_config_path()).expanduser().resolve()
     if args.dry_run:
         svc = service.render(cfg, config_file if config_file.exists() else None)
         print(f"# would write {svc.path}\n")
@@ -234,11 +322,25 @@ def cmd_uninstall_service(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _seconds(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {raw!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="drift-monitor", description=__doc__)
+    p = argparse.ArgumentParser(
+        prog="drift-monitor",
+        description=__doc__,
+        epilog="New here? Try: drift-monitor demo",
+    )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--config", type=Path, help="path to config.toml")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command", required=True, metavar="<command>")
 
     def add(name: str, fn: Command, help_: str) -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_, description=help_)
@@ -259,16 +361,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--judge",
         choices=("scripted", *JUDGE_BACKENDS, *JUDGE_ALIASES),
         default="scripted",
-        help="scripted = offline canned verdicts (default); ollama/openai = a local or "
-        "OpenAI-compatible model; claude-cli/anthropic = Claude",
+        metavar="{scripted,ollama,claude-cli,anthropic}",
+        help="scripted = offline canned verdicts (default); ollama = a local model "
+        "(any OpenAI-compatible server: also accepts openai, openai-compat); "
+        "claude-cli/anthropic = Claude",
     )
     demo.add_argument(
         "--model",
         help=f"judge model (default: judge_model from config; {DEFAULT_LOCAL_MODEL} for ollama)",
     )
-    demo.add_argument("--delay", type=float, default=0.6, help="seconds between ticks")
+    demo.add_argument("--delay", type=_seconds, default=0.6, help="seconds between ticks")
     demo.add_argument("--fast", action="store_true", help="no pauses between ticks")
     demo.add_argument("--notify", action="store_true", help="show desktop notifications")
+    check = add(
+        "check", cmd_check, "judge the most recent agents once and print verdicts (no nudges)"
+    )
+    check.add_argument(
+        "-n", "--limit", type=int, default=5, help="how many agents to judge (default 5)"
+    )
+    check.add_argument(
+        "--dry-run", action="store_true", help="show prompt sizes and cost; call no model"
+    )
     add("doctor", cmd_doctor, "check the environment")
     add(
         "install-service", cmd_install_service, "run watch in the background (launchd/systemd)"
@@ -286,7 +399,11 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, OSError, ValueError) as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
-    return int(args.func(cfg, args))
+    try:
+        return int(args.func(cfg, args))
+    except BrokenPipeError:  # e.g. `drift-monitor agents | head`
+        sys.stderr.close()
+        return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

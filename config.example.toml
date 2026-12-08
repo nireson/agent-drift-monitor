@@ -21,11 +21,13 @@ judge_command = "claude"   # claude-cli only
 judge_base_url = "http://localhost:11434/v1"   # openai/ollama only
 judge_api_key_env = ""     # openai only: name of an env var holding a bearer token
 judge_reasoning_effort = "none"   # openai only: "" to omit for providers that reject it
-judge_timeout = 60.0
+judge_timeout = 180.0      # per call; a 9B local model on a busy laptop can take 1-2 minutes
 judge_concurrency = 4
 min_confidence = 0.6       # ignore drift/loop/stuck verdicts below this
 min_tool_calls = 2         # don't judge an active agent before it has made this many tool calls
 confirm_passes = 1         # 2 = need two actionable verdicts in a row before alerting/nudging
+judge_max_idle = 1800.0    # agents quiet longer than this are listed but not judged
+                           # (keeps the first pass after startup from judging old sessions)
 
 # Scope (substring match on the agent's working directory) ----------------------
 watch_only = []            # if non-empty, only these

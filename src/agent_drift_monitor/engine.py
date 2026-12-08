@@ -1,14 +1,16 @@
 """The supervisor loop.
 
-Two cadences on one thread:
+Two cadences:
 
 * a fast poll (``poll_interval``) that keeps the agent registry current, and
 * a slower judge pass (``eval_interval``) that re-judges each active or stalled
   agent whose activity changed since it was last judged.
 
-Judge calls within a pass fan out over a thread pool, so supervising many
-agents costs roughly one call's wall time. Prompts are built on the main
-thread first; workers only ever see immutable strings.
+In ``watch`` the judge pass runs in the background, so polling and the status
+snapshot keep going while a slow local model thinks. Judge calls within a pass
+fan out over a thread pool, so supervising many agents costs roughly one call's
+wall time. Prompts are built on the main thread first, workers only ever see
+immutable strings, and verdicts are applied back on the main thread.
 
 After every cycle a status snapshot is written to disk, which is how the
 ``status`` command (a separate process) renders the dashboard.
@@ -18,11 +20,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import signal
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,6 +39,11 @@ from .monitor import Monitor
 from .notify import Notifier
 
 log = logging.getLogger("agent_drift_monitor")
+
+#: (agent, activity signature, prompt) for one pending judge call.
+_Pending = tuple[Agent, str, str]
+#: A pending call plus (evaluation, error, seconds).
+_Raw = tuple[Agent, str, str, Evaluation | None, str | None, float]
 
 #: Only spend judge calls on agents that are working or went quiet mid-task.
 JUDGEABLE = frozenset({Status.ACTIVE, Status.STALLED})
@@ -56,6 +64,7 @@ class Judgement:
     held_for_confirmation: bool = False  # actionable, but waiting for confirm_passes
     below_threshold: bool = False  # actionable, but under min_confidence
     recovered: bool = False  # was flagged earlier, now back on task or done
+    nudge_delivered: bool = False  # with recovered: a nudge was actually typed in
     relabelled: str | None = None  # why the engine overrode the judge's label
     previous: Verdict | None = None  # the agent's verdict before this pass
 
@@ -117,10 +126,15 @@ class Engine:
         self.stats = JudgeStats()
         self._stats_lock = threading.Lock()
         self._stop = False
+        self.judging = 0  # judge calls in flight (background pass)
+        self.judging_since = 0.0
 
     # -- loop ------------------------------------------------------------
 
     def stop(self, *_: object) -> None:
+        if self._stop:
+            # Second Ctrl-C while a slow judge call is in flight: quit now.
+            os._exit(130)
         self._stop = True
 
     def run(self) -> None:
@@ -129,30 +143,48 @@ class Engine:
         self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
         log.info("watching %s with judge=%s", self.cfg.projects_dir, self.judge.name)
         next_eval = 0.0
+        inflight: Future[list[_Raw]] | None = None
+        # One background slot: a pass must finish before the next one starts.
+        runner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="judge-pass")
         while not self._stop:
             started = self.clock()
             try:
                 self.monitor.poll()
-                self.write_status()
-                if started >= next_eval:
-                    results = self.judge_pass()
-                    next_eval = started + self.cfg.eval_interval
-                    self.write_status()
+                if inflight is not None and inflight.done():
+                    results = self._apply(inflight.result())
+                    inflight, self.judging = None, 0
                     if self.on_judgements:
                         self.on_judgements(results)
+                if inflight is None and started >= next_eval:
+                    next_eval = started + self.cfg.eval_interval
+                    if pending := self._prepare():
+                        self.judging, self.judging_since = len(pending), started
+                        inflight = runner.submit(self._run_calls, pending)
+                self.write_status()
             except Exception:  # keep the daemon alive through transient errors
                 log.exception("cycle failed")
+                inflight, self.judging = None, 0
             time.sleep(max(0.0, self.cfg.poll_interval - (self.clock() - started)))
+        runner.shutdown(wait=False, cancel_futures=True)
         log.info("stopped")
 
     # -- judging ---------------------------------------------------------
 
-    def _ready(self, agent: Agent) -> bool:
+    def _ready(self, agent: Agent, now: float) -> bool:
         if agent.status not in JUDGEABLE:
+            return False
+        if agent.idle_seconds(now) > self.cfg.judge_max_idle:
+            # Long-quiet sessions are listed, not judged. Otherwise the first
+            # pass after startup spends a call on every old session.
             return False
         # A brand-new agent that has barely started is almost always fine, and
         # small judges like to call it drift. A stalled one is judged anyway.
         return agent.status is Status.STALLED or agent.tool_calls >= self.cfg.min_tool_calls
+
+    def judgeable(self, now: float | None = None) -> list[Agent]:
+        """Watched agents a judge pass would consider, most recent first."""
+        now = now if now is not None else self.clock()
+        return [a for a in self.monitor.watched_agents() if self._ready(a, now)]
 
     def _call(self, prompt: str) -> tuple[Evaluation | None, str | None, float]:
         """Run one judge call on a worker thread. Returns (evaluation, error, seconds)."""
@@ -167,41 +199,51 @@ class Engine:
             ev, err = None, f"{type(exc).__name__}: {exc}"
         return ev, err, time.monotonic() - started
 
-    def judge_pass(self) -> list[Judgement]:
-        """Judge every changed, judgeable agent once. Returns what happened.
+    def _prepare(self, agents: list[Agent] | None = None) -> list[_Pending]:
+        """Prompts for every agent whose activity changed since it was last judged."""
+        now = self.clock()
+        pending: list[_Pending] = []
+        for agent in agents if agents is not None else self.judgeable(now):
+            sig = signature(agent)
+            if sig != agent.eval_signature:
+                pending.append((agent, sig, build_prompt(agent, now)))
+        return pending
+
+    def _run_calls(self, pending: list[_Pending]) -> list[_Raw]:
+        """Make the judge calls (thread pool). Touches no agent state."""
+        out: list[_Raw] = []
+        workers = min(self.cfg.judge_concurrency, len(pending))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(self._call, item[2]): item for item in pending}
+            for future in as_completed(futures):
+                ev, err, seconds = future.result()
+                out.append((*futures[future], ev, err, seconds))
+        return out
+
+    def _apply(self, raw: list[_Raw]) -> list[Judgement]:
+        """Fold judge replies back into agent state (main thread)."""
+        results: list[Judgement] = []
+        for agent, sig, prompt, ev, err, seconds in raw:
+            self._count(prompt, ev, err, seconds)
+            if ev is None:
+                log.warning("judge failed for %s: %s", agent.label, err)
+                # leave the signature alone so we retry next pass
+                results.append(Judgement(agent, error=err))
+                continue
+            agent.eval_signature = sig
+            results.append(self._act(agent, ev))
+        # as_completed order is nondeterministic; keep output stable
+        results.sort(key=lambda j: j.agent.label)
+        return results
+
+    def judge_pass(self, agents: list[Agent] | None = None) -> list[Judgement]:
+        """Judge every changed, judgeable agent once, synchronously. Returns what happened.
 
         Failed judge calls come back as :class:`Judgement` objects with
         ``error`` set, so callers can show them instead of a quiet fleet.
         """
-        now = self.clock()
-        pending: list[tuple[Agent, str, str]] = []
-        for agent in self.monitor.watched_agents():
-            if not self._ready(agent):
-                continue
-            sig = signature(agent)
-            if sig != agent.eval_signature:
-                pending.append((agent, sig, build_prompt(agent, now)))
-        if not pending:
-            return []
-
-        results: list[Judgement] = []
-        workers = min(self.cfg.judge_concurrency, len(pending))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(self._call, prompt): (a, s, prompt) for a, s, prompt in pending}
-            for future in as_completed(futures):
-                agent, sig, prompt = futures[future]
-                ev, err, seconds = future.result()
-                self._count(prompt, ev, err, seconds)
-                if ev is None:
-                    log.warning("judge failed for %s: %s", agent.label, err)
-                    # leave the signature alone so we retry next pass
-                    results.append(Judgement(agent, error=err))
-                    continue
-                agent.eval_signature = sig
-                results.append(self._act(agent, ev))
-        # as_completed order is nondeterministic; keep output stable
-        results.sort(key=lambda j: j.agent.label)
-        return results
+        pending = self._prepare(agents)
+        return self._apply(self._run_calls(pending)) if pending else []
 
     def _count(self, prompt: str, ev: Evaluation | None, err: str | None, seconds: float) -> None:
         with self._stats_lock:
@@ -236,6 +278,8 @@ class Engine:
             if agent.flagged and ev.verdict in (Verdict.ON_TASK, Verdict.DONE):
                 agent.flagged = False
                 result.recovered = True
+                result.nudge_delivered = agent.nudge_delivered
+                agent.nudge_delivered = False
             return result
         agent.actionable_streak += 1
         if agent.actionable_streak < self.cfg.confirm_passes:
@@ -247,6 +291,8 @@ class Engine:
         result.alerted = self.notifier.consider(agent, ev)
         result.intervention = self.intervener.intervene(agent, ev)
         agent.flagged = True
+        if result.intervention and result.intervention.delivered:
+            agent.nudge_delivered = True
         if result.intervention:
             log.warning(
                 "nudge %s [%s]: %s (%s)",
@@ -270,6 +316,8 @@ class Engine:
             "watching": str(self.cfg.projects_dir),
             "judge": self.judge_label,
             "judge_stats": self.stats.to_dict(),
+            "judging": self.judging,
+            "judging_since": self.judging_since if self.judging else None,
             "unreadable_transcripts": self.monitor.unreadable(),
             "counts": counts,
             "agents": [a.to_dict(now) for a in agents],

@@ -54,6 +54,7 @@ class Intervention:
     channel: str  # record | tmux
     delivered: bool = False
     detail: str = ""
+    repeat: int = 0  # earlier nudges to this agent since the supervisor started
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -74,6 +75,7 @@ class Intervener:
         self.runner = runner
         self.clock = clock
         self._last: dict[str, float] = {}
+        self._sent: dict[str, int] = {}
 
     def intervene(self, agent: Agent, ev: Evaluation) -> Intervention | None:
         """Record (and maybe deliver) a nudge. None if there is no nudge or we're in cooldown."""
@@ -95,7 +97,9 @@ class Intervener:
             reasoning=ev.reasoning,
             nudge=nudge,
             channel=self.channel,
+            repeat=self._sent.get(agent.session_id, 0),
         )
+        self._sent[agent.session_id] = record.repeat + 1
         try:
             self._deliver(agent, record)
         except Exception as exc:  # delivery must never take the daemon down

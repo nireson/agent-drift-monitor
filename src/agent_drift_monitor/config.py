@@ -66,11 +66,12 @@ class Config:
     judge_base_url: str = "http://localhost:11434/v1"  # openai backend (Ollama by default)
     judge_api_key_env: str = ""  # openai backend: env var holding a bearer token, if any
     judge_reasoning_effort: str = "none"  # openai backend: "" to omit the parameter
-    judge_timeout: float = 60.0
+    judge_timeout: float = 180.0  # local models on a busy machine can take minutes
     judge_concurrency: int = 4
     min_confidence: float = 0.6  # ignore actionable verdicts below this
     min_tool_calls: int = 2  # don't judge an agent until it has made this many tool calls
     confirm_passes: int = 1  # actionable verdicts in a row needed before alerting/nudging
+    judge_max_idle: float = 1800.0  # don't judge agents quiet longer than this (seconds)
 
     # scope: substring matches against the agent's working directory
     watch_only: list[str] = field(default_factory=list)
@@ -128,6 +129,7 @@ class Config:
             "stall_seconds",
             "forget_seconds",
             "judge_timeout",
+            "judge_max_idle",
         ):
             if getattr(self, name) <= 0:
                 raise ConfigError(f"{name} must be > 0, got {getattr(self, name)}")
