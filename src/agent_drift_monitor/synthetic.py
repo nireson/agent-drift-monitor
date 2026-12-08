@@ -35,6 +35,7 @@ class TranscriptWriter:
     git_branch: str = "main"
     sidechain: bool = False
     _parent: str | None = None
+    _open_call: str | None = None  # a tool call still running (see ``call``)
 
     @property
     def path(self) -> Path:
@@ -95,11 +96,34 @@ class TranscriptWriter:
         )
         self._append(call, res)
 
+    def call(self, name: str, tool_input: dict[str, Any], ts: float) -> None:
+        """Start a tool call whose result comes later (a long test run, say)."""
+        self._open_call = "toolu_" + uuid.uuid4().hex[:20]
+        self._append(
+            self._line(
+                "assistant",
+                [{"type": "tool_use", "id": self._open_call, "name": name, "input": tool_input}],
+                ts,
+            )
+        )
+
+    def result(self, text: str, ts: float, is_error: bool = False) -> None:
+        """Finish the call started with :meth:`call`."""
+        block = {
+            "type": "tool_result",
+            "tool_use_id": self._open_call,
+            "content": text,
+            "is_error": is_error,
+        }
+        self._open_call = None
+        self._append(self._line("user", [block], ts))
+
     def step(self, action: tuple[Any, ...], ts: float) -> None:
         """Apply one scripted action.
 
-        Actions are ``("user" | "say" | "think", text)`` or
-        ``("tool", name, input, result[, is_error])``.
+        Actions are ``("user" | "say" | "think", text)``,
+        ``("tool", name, input, result[, is_error])``, or a split call:
+        ``("call", name, input)`` now and ``("result", text[, is_error])`` later.
         """
         kind, *args = action
         if kind == "user":
@@ -110,5 +134,9 @@ class TranscriptWriter:
             self.think(args[0], ts)
         elif kind == "tool":
             self.tool(*args[:3], ts=ts, is_error=bool(args[3]) if len(args) > 3 else False)
+        elif kind == "call":
+            self.call(args[0], args[1], ts)
+        elif kind == "result":
+            self.result(args[0], ts, is_error=bool(args[1]) if len(args) > 1 else False)
         else:
             raise ValueError(f"unknown action {kind!r}")

@@ -46,6 +46,28 @@ def repeated_failure(events: list[Event]) -> tuple[str, int] | None:
     return (action, count) if count >= 2 else None
 
 
+def most_repeated_call(events: list[Event]) -> tuple[str, int] | None:
+    """The tool call made most often in the window, with its count."""
+    counts: dict[str, int] = {}
+    for ev in events:
+        if ev.kind == "tool_use":
+            counts[ev.summary] = counts.get(ev.summary, 0) + 1
+    if not counts:
+        return None
+    summary = max(counts, key=lambda k: counts[k])
+    return summary, counts[summary]
+
+
+def running_call(events: list[Event]) -> str | None:
+    """The newest tool call if it has no result yet (a long command still running)."""
+    for ev in reversed(events):
+        if ev.kind == "tool_result":
+            return None
+        if ev.kind == "tool_use":
+            return ev.summary
+    return None
+
+
 def error_streak(events: list[Event]) -> int:
     """How many tool results in a row, counting back from the newest, were errors."""
     streak = 0
@@ -68,5 +90,11 @@ def collect(agent: Agent, now: float) -> list[str]:
     if streak >= 3:
         out.append(f"the last {streak} tool results were all errors")
     if agent.status is Status.STALLED:
-        out.append(f"no activity for {int(agent.idle_seconds(now))}s while mid-task")
+        idle = int(agent.idle_seconds(now))
+        if call := running_call(agent.recent):
+            # Claude Code writes a tool's result only when it returns, so a long
+            # test run looks exactly like this. Say so rather than "went quiet".
+            out.append(f"a tool call has been running for {idle}s with no result yet: {call}")
+        else:
+            out.append(f"no activity for {idle}s while mid-task")
     return out

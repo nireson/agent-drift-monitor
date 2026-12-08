@@ -92,9 +92,18 @@ def build_prompt(agent: Agent, now: float | None = None) -> str:
     found = signals.collect(agent, now)
     signal_block = "\n".join(f"- {s}" for s in found) if found else "- none"
     kind = "sub-agent" if agent.is_subagent else "interactive session"
+    later = ""
+    if agent.followups:
+        later = (
+            "LATER INSTRUCTIONS FROM THE USER (newest last; if one changes or replaces "
+            "the goal, judge against the newest):\n"
+            + "\n".join(f"- {t}" for t in agent.followups)
+            + "\n\n"
+        )
     return (
         f"{SELF_EVAL_MARKER}\n"
         f"GOAL:\n{agent.goal}\n\n"
+        f"{later}"
         f"AGENT: {agent.label} ({kind}, status={agent.status.value}, "
         f"idle={int(agent.idle_seconds(now))}s)\n\n"
         f"AUTOMATIC SIGNALS:\n{signal_block}\n\n"

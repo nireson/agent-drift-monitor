@@ -88,6 +88,7 @@ class Agent:
     role: str = ""  # sub-agent name or description from its .meta.json, if any
     parent_id: str = ""  # the session that spawned this sub-agent
     finished: bool = False  # .meta.json says the sub-agent finished
+    followups: list[str] = field(default_factory=list)  # later user prompts, newest last
     project_hint: str = ""  # encoded project folder name, used when cwd is missing
     goal_wrapped: bool = False  # goal came from a harness wrapper; a later task may refine it
 

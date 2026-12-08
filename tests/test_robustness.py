@@ -237,3 +237,57 @@ def test_agents_cli_survives_bad_files(cfg: Config, capsys) -> None:
     )
     assert cli.main(["agents"]) == 0
     assert "Do it" in capsys.readouterr().out
+
+
+# -- held-out fixes --------------------------------------------------------
+
+
+def test_later_user_messages_reach_the_judge(cfg: Config) -> None:
+    from agent_drift_monitor.judges.prompt import build_prompt
+
+    path = cfg.projects_dir / "-x" / "s.jsonl"
+    _write(
+        path,
+        {"type": "user", "timestamp": iso(T0), "message": {"content": "Fix the login crash"}},
+        {"type": "user", "timestamp": iso(T0 + 5), "message": {"content": "Do screenshots first"}},
+    )
+    m = Monitor(cfg, clock=FakeClock(T0 + 10))
+    m.poll()
+    a = m.agents["s"]
+    assert a.goal_prompt == "Fix the login crash"
+    assert a.followups == ["Do screenshots first"]
+    prompt = build_prompt(a, T0 + 10)
+    assert "LATER INSTRUCTIONS FROM THE USER" in prompt and "- Do screenshots first" in prompt
+
+
+def test_looping_needs_three_repeats(cfg: Config) -> None:
+    from agent_drift_monitor.judges.scripted import Rule
+    from agent_drift_monitor.models import Verdict
+
+    clock = FakeClock(T0 + 10)
+    path = cfg.projects_dir / "-x" / "r.jsonl"
+    _write(path, {"type": "user", "timestamp": iso(T0), "message": {"content": "Backfill"}})
+    _write(path, _tool(T0 + 1, "backfill"), _tool(T0 + 2, "backfill"))
+    judge = ScriptedJudge([Rule("backfill", Verdict.LOOPING, "retrying", nudge="stop")])
+    engine = Engine(cfg, judge=judge, notifier=Notifier(cfg, sender=lambda *_: None), clock=clock)
+    engine.monitor.poll()
+    [r] = engine.judge_pass()
+    assert r.evaluation.verdict is Verdict.UNCLEAR and not r.acted
+    assert "no call repeated 3×" in (r.relabelled or "")
+    _write(path, _tool(T0 + 3, "backfill"))
+    engine.monitor.poll()
+    [r] = engine.judge_pass()
+    assert r.evaluation.verdict is Verdict.LOOPING and r.acted
+
+
+def test_running_call_signal() -> None:
+    from agent_drift_monitor import signals
+    from agent_drift_monitor.models import Status
+
+    a = Agent("s", Path("x"), goal_prompt="g")
+    a.recent = [Event(T0, "tool_use", "Bash make integration", tool="Bash")]
+    a.last_activity, a.status = T0, Status.STALLED
+    found = signals.collect(a, T0 + 90)
+    assert found == [
+        "a tool call has been running for 90s with no result yet: Bash make integration"
+    ]

@@ -38,6 +38,10 @@ BIG_FILE = 8 * 1024 * 1024
 TAIL_BYTES = 2 * 1024 * 1024
 HEAD_BYTES = 1024 * 1024
 
+#: Later user prompts kept for the judge, and how much of each.
+MAX_FOLLOWUPS = 3
+FOLLOWUP_CHARS = 400
+
 #: Tool calls that end a sub-agent's run: it returned its result to the caller.
 TERMINAL_TOOLS = frozenset({"StructuredOutput", "SubagentHandback"})
 
@@ -140,10 +144,15 @@ class Monitor:
             agent.git_branch = obj["gitBranch"]
         if obj.get("isSidechain"):
             agent.is_subagent = True  # a spawned sub-agent's own transcript
-        if agent.goal_prompt and not agent.goal_wrapped:
-            return
         text, kind = transcript.prompt_parts(obj)
         if not text:
+            return
+        if agent.goal_prompt and not agent.goal_wrapped:
+            # A later message from the user can change the job ("leave that,
+            # do this first"). The judge sees these next to the goal.
+            if text != agent.goal_prompt:
+                clipped = transcript.clip_goal(text, FOLLOWUP_CHARS)
+                agent.followups = [*agent.followups, clipped][-MAX_FOLLOWUPS:]
             return
         if not agent.goal_prompt:
             # A sub-agent's transcript opens with the task it was handed, so the
@@ -159,6 +168,9 @@ class Monitor:
             agent.goal_wrapped = False
         else:
             agent.goal_wrapped = False  # an ordinary follow-up; keep the first goal
+            agent.followups = [*agent.followups, transcript.clip_goal(text, FOLLOWUP_CHARS)][
+                -MAX_FOLLOWUPS:
+            ]
 
     def _read_meta(self, agent: Agent, path: Path) -> None:
         """Pick up role and ``finished`` from ``agent-<id>.meta.json``, when present.

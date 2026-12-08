@@ -249,6 +249,9 @@ def render_judgements(
             out.extend(wrap("why", ev.reasoning, width))
             continue
         if not ev.actionable:
+            if v == "unclear" and r.relabelled:
+                headline(v, name, r.relabelled, style.dim(r.relabelled))
+                continue
             if v == "done" or verbose:
                 out.append(f"   {style.verdict(v, 11)} {name}")
                 out.extend(wrap("why", ev.reasoning, width))

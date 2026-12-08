@@ -38,7 +38,6 @@ from .dashboard import (
     VERDICT_GLYPH,
     Style,
     plural,
-    render_interventions,
     render_judgements,
     render_status,
     rule,
@@ -359,6 +358,18 @@ class SimClock:
         return self.now
 
 
+SCENARIOS = ("main", "holdout")
+
+
+def scenario_for(name: str) -> tuple[list[Script], list[Rule]]:
+    """The scripts and intended-verdict rules for a named scenario."""
+    if name == "holdout":
+        from .holdout import holdout_rules, holdout_scenario
+
+        return holdout_scenario(), holdout_rules()
+    return scenario(), scripted_rules()
+
+
 def run_demo(
     judge: Judge | None = None,
     delay: float = 0.6,
@@ -366,6 +377,7 @@ def run_demo(
     notify: bool = False,
     out: Callable[[str], None] = print,
     judge_model: str | None = None,
+    scenario_name: str = "main",
 ) -> Engine:
     """Run the demo. Returns the engine so callers (and tests) can inspect it."""
     tmp = None
@@ -373,7 +385,7 @@ def run_demo(
         tmp = tempfile.TemporaryDirectory(prefix="drift-demo-")
         root = Path(tmp.name)
     try:
-        return _run(judge, delay, root, notify, out, judge_model)
+        return _run(judge, delay, root, notify, out, judge_model, scenario_name)
     finally:
         if tmp is not None:
             tmp.cleanup()
@@ -386,12 +398,14 @@ def _run(
     notify: bool,
     out: Callable[[str], None],
     judge_model: str | None,
+    scenario_name: str = "main",
 ) -> Engine:
     cfg = demo_config(root)
     if judge_model:
         cfg.judge_model = judge_model
     clock = SimClock()
-    judge = judge or ScriptedJudge(scripted_rules(), window=10)
+    scripts, rules = scenario_for(scenario_name)
+    judge = judge or ScriptedJudge(rules, window=10)
     notifier = Notifier(cfg, sender=None if notify else _no_sender, clock=clock)
     engine = Engine(
         cfg,
@@ -401,15 +415,13 @@ def _run(
         clock=clock,
     )
 
-    scripts = scenario()
     for s in scripts:
         s.writer = TranscriptWriter(cfg.projects_dir, s.cwd, s.session_id, s.branch, s.sidechain)
 
     style = Style(use_color())
     width = term_width()
-    out(
-        style.bold("drift-monitor demo") + f"  {len(scripts)} synthetic agents, simulated 30s ticks"
-    )
+    title = "drift-monitor demo" + (f" ({scenario_name})" if scenario_name != "main" else "")
+    out(style.bold(title) + f"  {len(scripts)} synthetic agents, simulated 30s ticks")
     for note in _judge_note(judge, cfg):
         out(style.dim(shorten(note, width)))
     out("")
@@ -418,7 +430,7 @@ def _run(
     flagged: dict[str, str] = {}
     recovered: set[str] = set()
     # With a real model, score each verdict against the scenario's intended one.
-    truth = None if judge.name == "scripted" else ScriptedJudge(scripted_rules(), window=10)
+    truth = None if judge.name == "scripted" else ScriptedJudge(rules, window=10)
     score = Score()
     for tick in range(ticks):
         clock.now = DEMO_START + tick * TICK_SECONDS
@@ -457,17 +469,17 @@ def _run(
     out("\n" + rule("FINAL DASHBOARD  (drift-monitor status)", style, width))
     out(render_status(snap, color=style.color, now=clock.now, width=width))
     rows = read_interventions(cfg.interventions_file)
-    out("\n" + rule("NUDGES RECORDED  (drift-monitor interventions)", style, width))
-    out(render_interventions(rows, now=clock.now, color=style.color, width=width))
     summary = _summary(
         engine, judge, first_flag, flagged, recovered, len(rows), style, score, width
     )
     out("\n" + "\n".join(summary))
     footer = (
-        "The agents are synthetic and follow a fixed script, so billing-api's return "
-        "to the task is scripted; nudges are recorded, not typed into the agents. "
-        "In real use `drift-monitor watch` prints these verdict lines live, and "
-        "`drift-monitor status` shows the dashboard."
+        "The agents are synthetic and follow a fixed script"
+        + (", so billing-api's return to the task is scripted" if scenario_name == "main" else "")
+        + "; nudges are recorded, not typed into the agents. "
+        "In real use `drift-monitor watch` prints these verdict lines live, "
+        "`drift-monitor status` shows the dashboard and `drift-monitor interventions` "
+        "lists the nudges."
     )
     out("")
     for line in textwrap.wrap(footer, width=max(40, width)):
@@ -501,6 +513,13 @@ class Score:
 
 
 def _judge_note(judge: Judge, cfg: Config) -> list[str]:
+    if judge.name == "replay":
+        when = getattr(judge, "recorded_on", "")
+        return [
+            f"judge: {getattr(judge, 'model', '?')} via Ollama, replayed from a recorded run"
+            + (f" ({when})" if when else ""),
+            "verdicts, reasons and nudges are the model's own; --judge ollama runs it live",
+        ]
     if judge.name == "scripted":
         return [
             "judge: scripted (canned verdicts, offline, $0)",
@@ -533,7 +552,9 @@ def _summary(
     if judge.name != "scripted" and st.calls:
         # The mean of each call's own latency, queueing at the server included.
         # Calls in a pass run in parallel, so a pass takes about one slow call.
-        calls += f" · avg {st.seconds / st.calls:.1f}s per call"
+        recorded = getattr(judge, "recorded_seconds", None)
+        secs = recorded if recorded is not None else st.seconds
+        calls += f" · avg {secs / st.calls:.1f}s per call" + (" (recorded)" if recorded else "")
     flagged_n = f"{len(flagged)} flagged"
     first = (
         f"first flag at t+{int(first_flag * TICK_SECONDS)}s"

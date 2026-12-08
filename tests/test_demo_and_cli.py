@@ -37,10 +37,24 @@ def test_demo_flags_each_problem_agent(tmp_path: Path) -> None:
     assert "3 flagged" in output and "first flag at t+90s" in output
 
 
-def test_cli_demo_runs(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["demo", "--fast"]) == 0
+def test_cli_demo_scripted_runs(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["demo", "--fast", "--judge", "scripted"]) == 0
     out = capsys.readouterr().out
     assert "judge: scripted" in out and "4 nudges" in out and "judge calls" in out
+
+
+@pytest.mark.parametrize("scenario", ["main", "holdout"])
+def test_cli_demo_replay_covers_every_prompt(scenario: str, capsys) -> None:
+    """The bundled recording must answer every prompt the demo makes.
+
+    If this fails, the scenario or the prompt changed: re-record with
+    ``drift-monitor demo --judge ollama --scenario X --record FILE``.
+    """
+    assert cli.main(["demo", "--fast", "--scenario", scenario]) == 0
+    out = capsys.readouterr().out
+    assert "replayed from a recorded run" in out
+    assert "judge failed" not in out and "failed)" not in out
+    assert "vs intended verdicts" in out
 
 
 def test_cli_demo_reports_judge_failures(tmp_path: Path, capsys) -> None:

@@ -167,12 +167,19 @@ def cmd_interventions(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
     from .demo import run_demo
     from .judges import Judge, JudgeError, make_judge
+    from .judges.replay import RecordingJudge, ReplayJudge, load_recording
 
     if args.verbose:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     judge: Judge | None = None
     model = args.model
-    if args.judge != "scripted":
+    if args.judge == "replay":
+        try:
+            judge = ReplayJudge(load_recording(args.replay_file))
+        except (OSError, ValueError, JudgeError) as exc:
+            print(f"judge error: cannot load the recording: {exc}", file=sys.stderr)
+            return 2
+    elif args.judge != "scripted":
         cfg.judge = args.judge
         try:
             cfg.validate()
@@ -185,12 +192,21 @@ def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
         if problem := _preflight(judge):
             print(f"judge error: {problem}", file=sys.stderr)
             return 2
+    if args.record:
+        if judge is None or args.judge == "replay":
+            print("--record needs a live judge (e.g. --judge ollama)", file=sys.stderr)
+            return 2
+        judge = RecordingJudge(judge)
     engine = run_demo(
         judge=judge,
         delay=0.0 if args.fast else args.delay,
         notify=args.notify,
         judge_model=model,
+        scenario_name=args.scenario,
     )
+    if isinstance(judge, RecordingJudge):
+        n = judge.save(args.record)
+        print(f"\nrecorded {plural(n, 'verdict')} to {args.record}", file=sys.stderr)
     st = engine.stats
     return 1 if st.calls and st.errors == st.calls else 0
 
@@ -445,13 +461,27 @@ def build_parser() -> argparse.ArgumentParser:
     demo = add("demo", cmd_demo, "replay synthetic drifting agents through the pipeline")
     demo.add_argument(
         "--judge",
-        choices=("scripted", *JUDGE_BACKENDS, *JUDGE_ALIASES),
-        default="scripted",
-        metavar="{scripted,ollama,claude-cli,anthropic}",
-        help="scripted = offline canned verdicts (default); ollama = a local model "
-        "(any OpenAI-compatible server: also accepts openai, openai-compat); "
-        "claude-cli/anthropic = Claude",
+        choices=("replay", "scripted", *JUDGE_BACKENDS, *JUDGE_ALIASES),
+        default="replay",
+        metavar="{replay,scripted,ollama,claude-cli,anthropic}",
+        help="replay = a recorded qwen3.5:9b run, offline (default); scripted = canned "
+        "verdicts; ollama = a local model live (any OpenAI-compatible server: also "
+        "accepts openai, openai-compat); claude-cli/anthropic = Claude",
     )
+    demo.add_argument(
+        "--scenario",
+        choices=("main", "holdout"),
+        default="main",
+        help="main = five agents, three in trouble (default); holdout = four agents doing "
+        "their job in ways that look like trouble, kept out of prompt tuning",
+    )
+    demo.add_argument(
+        "--record",
+        type=Path,
+        metavar="FILE",
+        help="save a live judge's verdicts to FILE for --judge replay --replay-file FILE",
+    )
+    demo.add_argument("--replay-file", type=Path, metavar="FILE", help=argparse.SUPPRESS)
     demo.add_argument(
         "--model",
         help=f"judge model (default: judge_model from config; {DEFAULT_LOCAL_MODEL} for ollama)",

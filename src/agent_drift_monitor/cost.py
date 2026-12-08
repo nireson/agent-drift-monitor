@@ -37,7 +37,9 @@ def haiku_dollars(tokens_in: int, tokens_out: int) -> float:
 def cost_line(judge: _Judge, stats: _Stats) -> str:
     out_tokens = stats.tokens_out or (stats.calls - stats.errors) * EST_OUTPUT_TOKENS
     at_haiku = haiku_dollars(stats.est_tokens_in, out_tokens)
-    if judge.name in ("scripted", "openai"):
-        what = "local judge" if judge.name == "openai" else "scripted judge"
+    if judge.name in ("scripted", "openai", "replay"):
+        what = {"openai": "local judge", "replay": "local judge (replayed)"}.get(
+            judge.name, "scripted judge"
+        )
         return f"{what}: $0 (on Haiku 5.5: ~${at_haiku:.4f})"
     return f"~${at_haiku:.4f} at Haiku 5.5 API prices"
