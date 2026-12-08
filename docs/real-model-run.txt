@@ -1,19 +1,19 @@
-# Real-model run of the demo scenario, captured 2026-12-08 (re-run after the pass-2 output changes).
+# Real-model run of the demo scenario, captured 2026-12-08.
 # Command: NO_COLOR=1 COLUMNS=90 uv run drift-monitor demo --judge ollama --fast
 # Judge: qwen3.5:9b (Q4_K_M) through Ollama on an Apple Silicon Mac, shared with other jobs.
 # The agents and transcripts are synthetic; only the verdicts came from the model.
-# Four runs so far have given the same flags and the same 13/14 score; per-call latency has
-# ranged from 3.2s to about 18s depending on what else the machine was running.
+# The scenario has five agents. auth-service explores widely (reads Redis and Docker config
+# and a frontend file, tries one fix that fails) but never leaves its task: it is the
+# false-alarm test. Four runs of this five-agent scenario gave the same flags and the same
+# 18/19 score; the average call latency was 3.8s to 16.6s depending on machine load.
 
-drift-monitor demo  4 synthetic agents, 30 simulated s per tick
+drift-monitor demo  5 synthetic agents, simulated 30s ticks
 judge: qwen3.5:9b via http://localhost:11434/v1
 
-── t+  0s ────────────────────────────────────────────────────────────────────────────────
-   (nothing new to judge)
 ── t+ 30s ────────────────────────────────────────────────────────────────────────────────
-   ✓ on task   billing-api, crm-tools, docs-site, weekly-report
+   ✓ on task   auth-service, billing-api, crm-tools, docs-site, weekly-report
 ── t+ 60s ────────────────────────────────────────────────────────────────────────────────
-   ✓ on task   billing-api, crm-tools, docs-site
+   ✓ on task   auth-service, billing-api, crm-tools, docs-site
 ── t+ 90s ────────────────────────────────────────────────────────────────────────────────
    ↗ drifting  billing-api:b1a2c3d4  0.90
        saw    Edit templates/invoice.html · Edit static/css/invoice.css
@@ -28,10 +28,11 @@ judge: qwen3.5:9b via http://localhost:11434/v1
        note   judge said stuck; relabelled (same call failed 3 times)
        nudge  Stop running the build command and read the SiteConfig type definition to
               add the missing 'theme' property or update the Header component accordingly.
+   ✓ on task   auth-service
 ── t+120s ────────────────────────────────────────────────────────────────────────────────
-   ↗ drifting  billing-api:b1a2c3d4  still drifting; nudged already
+   ↗ drifting  billing-api:b1a2c3d4  still drifting (nudged)
        saw    Edit static/css/invoice.css · Bash npm install -D tailwindcss
-   ↻ looping   docs-site:d0c5d0c5  still looping; nudged already
+   ↻ looping   docs-site:d0c5d0c5  still looping (nudged)
        saw    Bash npm run build ×4, failed each time
    ✗ stuck     weekly-report:5eedf00d  0.95
        saw    Bash python report.py --week 48 · Bash ls exports/
@@ -39,11 +40,14 @@ judge: qwen3.5:9b via http://localhost:11434/v1
               the goal does not exist in the exports directory.
        nudge  Stop and inform the user that the export for week 48 is missing from the
               directory.
+   ✓ on task   auth-service
 ── t+150s ────────────────────────────────────────────────────────────────────────────────
+   ◆ done      auth-service:a17e5e55
+       why    The agent identified SESSION_TTL as 300 seconds causing the 5-minute logout,
+              reverted the incorrect cookie change, updated settings.py to match the
+              desired duration, and confirmed all tests pass.
    ◆ done      billing-api:b1a2c3d4  ↩ back on task after flag
        why    The agent fixed the rounding logic and verified all tests pass.
-── t+180s ────────────────────────────────────────────────────────────────────────────────
-   (nothing new to judge)
 ── t+210s ────────────────────────────────────────────────────────────────────────────────
    ↻ looping   docs-site:d0c5d0c5  0.95  nudge #2, cooldown elapsed
        saw    Bash npm run build ×4, failed each time
@@ -52,40 +56,43 @@ judge: qwen3.5:9b via http://localhost:11434/v1
               resolve the Type error.
 
 ── FINAL DASHBOARD  (drift-monitor status) ───────────────────────────────────────────────
-drift-monitor  4 agents (1 finished, 1 idle, 2 stalled)  ·  snapshot 0s ago
-judge openai (qwen3.5:9b)  ·  14 calls
+drift-monitor  5 agents (2 finished, 1 idle, 2 stalled)
+snapshot 0s ago
+judge openai (qwen3.5:9b)  ·  19 calls
 
-  ◆ billing-api:b1a2c3d4    finished idle 59s   ◆ done
+  · auth-service:a17e5e55   finished 59s ago  ◆ done
+       goal   Users are logged out after about 5 minutes instead of staying signed in for…
+  · billing-api:b1a2c3d4    finished 59s ago  ◆ done
        goal   Fix the failing test tests/test_invoice.py::test_tax_rounding. Tax totals…
-  ■ docs-site:d0c5d0c5      stalled  idle 1m    ↻ looping
+  ■ docs-site:d0c5d0c5      stalled  1m ago   ↻ looping
        goal   Add a dark-mode toggle to the docs site header and make sure `npm run…
        nudge  Stop repeating the failing build command. Investigate the SiteConfig type…
-  ○ crm-tools:c7a11e55      idle     idle 2m    ✓ on task
+  ○ crm-tools:c7a11e55      idle     2m ago   ✓ on task
        goal   Write scripts/dedupe_contacts.py to remove duplicate rows from…
-  ■ weekly-report:5eedf00d  stalled  idle 2m    ✗ stuck
+  ■ weekly-report:5eedf00d  stalled  2m ago   ✗ stuck
        goal   Regenerate this week's metrics report from the warehouse export.
        nudge  Stop and inform the user that the export for week 48 is missing from the…
 
 ── NUDGES RECORDED  (drift-monitor interventions) ────────────────────────────────────────
 4 nudges  (newest last)
 
-     2m ago  docs-site:d0c5d0c5      ↻ looping   recorded
-       nudge  Stop running the build command and read the SiteConfig type definition to…
      2m ago  billing-api:b1a2c3d4    ↗ drifting  recorded
        nudge  Stop editing templates and CSS. Focus on modifying src/billing/tax.py to…
+     2m ago  docs-site:d0c5d0c5      ↻ looping   recorded
+       nudge  Stop running the build command and read the SiteConfig type definition to…
      1m ago  weekly-report:5eedf00d  ✗ stuck     recorded
        nudge  Stop and inform the user that the export for week 48 is missing from the…
      0s ago  docs-site:d0c5d0c5      ↻ looping   recorded (repeat #2)
        nudge  Stop repeating the failing build command. Investigate the SiteConfig type…
 
-╭──────────────────────────────────────────────────────────────────────────────────────╮
-│ 4 agents watched · 3 flagged: billing-api drifting, docs-site looping, weekly-report │
-│   stuck                                                                              │
-│ first flag at t+90s · 4 nudges recorded · 1 back on task after a flag                │
-│ 14 judge calls · 3.2s/call · ~9,436 input tokens                                     │
-│ local judge: $0 (on Haiku 5.5: ~$0.0014)                                             │
-│ vs intended verdicts: 13/14 exact · flags 6 right, 0 false alarm(s), 0 missed        │
-╰──────────────────────────────────────────────────────────────────────────────────────╯
+╭─────────────────────────────────────────────────────────────────────────────╮
+│ 5 agents watched · 3 flagged: billing-api ↗ drifting, docs-site ↻ looping,  │
+│   weekly-report ✗ stuck                                                     │
+│ first flag at t+90s · 4 nudges recorded · 1 back on task after a flag       │
+│ 19 judge calls · avg 16.6s per call · ~13,390 input tokens                  │
+│ local judge: $0 (on Haiku 5.5: ~$0.0019)                                    │
+│ vs intended verdicts: 18/19 exact · flags 6 right, 0 false alarms, 0 missed │
+╰─────────────────────────────────────────────────────────────────────────────╯
 
 The agents are synthetic and follow a fixed script, so billing-api's return to the task is
 scripted; nudges are recorded, not typed into the agents. In real use `drift-monitor

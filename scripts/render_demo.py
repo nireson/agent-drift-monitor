@@ -113,6 +113,16 @@ white-space:pre;font-variant-ligatures:none;}}
 </style></head><body><pre>{body}</pre></body></html>"""
 
 
+#: Every color the page uses, for the palette swatch.
+THEME = ["#0d1117", "#d0d7de", "#7d8590", "#ffffff", *PALETTE.values()]
+
+
+def swatch_page() -> str:
+    blocks = "".join(f'<div style="flex:1;background:{c}"></div>' for c in THEME for _ in range(3))
+    return f"""<!DOCTYPE html><html><body style="margin:0"><div style="display:flex;
+height:100vh">{blocks}</div></body></html>"""
+
+
 def shoot(chrome: str, html_text: str, out: Path, rows: int, tmp: Path) -> None:
     src = tmp / (out.stem + ".html")
     src.write_text(html_text, encoding="utf-8")
@@ -139,7 +149,10 @@ def frames(lines: list[str]) -> list[tuple[list[str], float]]:
     tick_starts = [i for i, x in enumerate(plain) if x.startswith("── t+")]
     final = next(i for i, x in enumerate(plain) if x.startswith("── FINAL"))
     out: list[tuple[list[str], float]] = []
-    ends = [*tick_starts[1:], final]
+    # Open on the t+60 view rather than t+30 alone: the first frame (also the
+    # still GitHub shows before playback) then has more than one line in it,
+    # and the first flag arrives about a second in.
+    ends = [*tick_starts[2:], final]
     for end in ends:
         shown = lines[:end]
         hold = 2.2 if any("↗" in x or "↻" in x or "✗" in x for x in plain[end - 12 : end]) else 1.0
@@ -165,31 +178,80 @@ def main() -> None:
             png = tmp / f"f{n:02d}.png"
             shoot(chrome, page(view, ROWS), png, ROWS, tmp)
             concat.append(f"file '{png}'\nduration {secs}")
-        concat.append(f"file '{tmp / f'f{n:02d}.png'}'")  # ffmpeg needs the last file twice
-        (tmp / "list.txt").write_text("\n".join(concat) + "\n")
+        last = f"file '{tmp / f'f{n:02d}.png'}'"  # ffmpeg needs the last file twice
+        (tmp / "list.txt").write_text("\n".join([*concat, last]) + "\n")
+        # The palette is built from the frames plus one swatch frame holding
+        # every theme color in large blocks, so each verdict hue is guaranteed
+        # a palette entry. Built from the frames alone, the rare magenta and red
+        # pixels lost out to the background and grey text.
+        shoot(chrome, swatch_page(), tmp / "swatch.png", ROWS, tmp)
+        swatch = f"file '{tmp / 'swatch.png'}'\nduration 1"
+        (tmp / "stats.txt").write_text("\n".join([swatch, *concat, last]) + "\n")
+        scale = f"scale={GIF_WIDTH}:-1:flags=lanczos"
+        ffmpeg = ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0"]
         subprocess.run(
             [
-                "ffmpeg",
-                "-y",
-                "-loglevel",
-                "error",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
+                *ffmpeg,
+                "-i",
+                str(tmp / "stats.txt"),
+                "-vf",
+                f"{scale},palettegen=max_colors=64",
+                str(tmp / "palette.png"),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                *ffmpeg,
                 "-i",
                 str(tmp / "list.txt"),
-                "-vf",
-                f"scale={GIF_WIDTH}:-1:flags=lanczos,split[a][b];"
-                "[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none",
+                "-i",
+                str(tmp / "palette.png"),
+                "-lavfi",
+                f"[0]{scale}[v];[v][1]paletteuse=dither=none",
                 "-loop",
                 "0",
                 str(DOCS / "demo.gif"),
             ],
             check=True,
         )
+    check_colors(DOCS / "demo.gif")
     for f in ("demo.gif", "demo.png"):
         print(f"wrote docs/{f} ({(DOCS / f).stat().st_size // 1024} KB)")
+
+
+def check_colors(gif: Path, stride: int = 7, tolerance: int = 40) -> None:
+    """Fail if any verdict color is missing from the GIF (lost when the palette was built)."""
+    probe = subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-i",
+            str(gif),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+    seen: set[bytes] = set()
+    step = 3 * stride
+    for i in range(0, len(probe) - 3, step):
+        seen.add(probe[i : i + 3])
+    missing = []
+    for code, hexcolor in PALETTE.items():
+        want = bytes.fromhex(hexcolor[1:])
+        if not any(
+            sum(abs(a - b) for a, b in zip(px, want, strict=True)) <= tolerance for px in seen
+        ):
+            missing.append(f"{code} {hexcolor}")
+    if missing:
+        sys.exit(f"demo.gif lost verdict colors: {', '.join(missing)}")
+    print(f"colors ok: all {len(PALETTE)} verdict hues present in demo.gif")
 
 
 if __name__ == "__main__":
