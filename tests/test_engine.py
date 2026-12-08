@@ -42,6 +42,7 @@ def make_agents(writer_factory, n: int) -> list:
     for i in range(n):
         w = writer_factory(f"/home/dev/proj{i}")
         w.user(f"goal {i}", T0)
+        w.tool("Read", {"file_path": "Makefile"}, "all: build", T0)
         w.tool("Bash", {"command": "make"}, "ok", T0)
         writers.append(w)
     return writers
@@ -68,9 +69,81 @@ def test_failed_judgement_is_retried(cfg, clock, writer_factory) -> None:
     judge.fail = True
     eng = engine_with(cfg, judge, clock, [])
     eng.monitor.poll()
-    assert eng.judge_pass() == []
+    [failed] = eng.judge_pass()
+    assert failed.error == "reply was not a usable verdict" and failed.evaluation is None
+    assert eng.stats.errors == 1 and eng.stats.calls == 1
+    assert eng.snapshot()["judge_stats"]["errors"] == 1
     judge.fail = False
+    [ok] = eng.judge_pass()
+    assert ok.error is None and ok.evaluation is not None
+
+
+def test_judge_errors_are_reported_not_hidden(cfg, clock, writer_factory) -> None:
+    from agent_drift_monitor.judges import JudgeError
+
+    class TimingOut:
+        name = "slow"
+
+        def judge(self, prompt: str):
+            raise JudgeError("timed out after 60s")
+
+    make_agents(writer_factory, 2)
+    eng = engine_with(cfg, TimingOut(), clock, [])  # type: ignore[arg-type]
+    eng.monitor.poll()
+    results = eng.judge_pass()
+    assert [r.error for r in results] == ["timed out after 60s"] * 2
+    assert eng.snapshot()["judge_stats"]["last_error"] == "timed out after 60s"
+
+
+def test_new_agents_wait_for_min_tool_calls(cfg, clock, writer_factory) -> None:
+    w = writer_factory("/home/dev/fresh")
+    w.user("goal", T0)
+    w.tool("Read", {"file_path": "a.py"}, "x", T0)
+    judge = RecordingJudge()
+    eng = engine_with(cfg, judge, clock, [])
+    eng.monitor.poll()
+    assert eng.judge_pass() == []  # one tool call: too early to judge
+    w.tool("Read", {"file_path": "b.py"}, "y", T0 + 2)
+    eng.monitor.poll()
     assert len(eng.judge_pass()) == 1
+
+
+def test_confirm_passes_holds_the_first_actionable_verdict(cfg, clock, writer_factory) -> None:
+    cfg.confirm_passes = 2
+    make_agents(writer_factory, 1)
+    alerts: list = []
+    eng = engine_with(cfg, RecordingJudge(Verdict.DRIFTING), clock, alerts)
+    eng.monitor.poll()
+    [first] = eng.judge_pass()
+    assert first.held_for_confirmation and not first.acted and alerts == []
+    [second] = eng.judge_pass()  # re-judged even though nothing changed
+    assert second.acted and len(alerts) == 1
+
+
+def test_recovery_after_a_flag_is_reported(cfg, clock, writer_factory) -> None:
+    [w] = make_agents(writer_factory, 1)
+    judge = RecordingJudge(Verdict.DRIFTING)
+    eng = engine_with(cfg, judge, clock, [])
+    eng.monitor.poll()
+    [flag] = eng.judge_pass()
+    assert flag.acted and flag.agent.flagged
+    judge.verdict = Verdict.DONE
+    w.say("done", T0 + 3)
+    eng.monitor.poll()
+    [back] = eng.judge_pass()
+    assert back.recovered and not back.agent.flagged
+
+
+def test_stuck_with_repeated_failures_is_relabelled_looping(cfg, clock, writer_factory) -> None:
+    w = writer_factory("/home/dev/loop")
+    w.user("make the build pass", T0)
+    for i in range(3):
+        w.tool("Bash", {"command": "npm run build"}, "Type error", T0 + i * 2, is_error=True)
+    eng = engine_with(cfg, RecordingJudge(Verdict.STUCK), clock, [])
+    eng.monitor.poll()
+    [r] = eng.judge_pass()
+    assert r.evaluation is not None and r.evaluation.verdict is Verdict.LOOPING
+    assert r.relabelled == "same call failed 3 times"
 
 
 def test_actionable_verdict_alerts_and_records(cfg, clock, writer_factory) -> None:

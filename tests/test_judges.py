@@ -8,7 +8,14 @@ from typing import Any
 import pytest
 
 from agent_drift_monitor.config import Config
-from agent_drift_monitor.judges import AnthropicJudge, ClaudeCliJudge, ScriptedJudge, make_judge
+from agent_drift_monitor.judges import (
+    AnthropicJudge,
+    ClaudeCliJudge,
+    JudgeError,
+    OpenAICompatJudge,
+    ScriptedJudge,
+    make_judge,
+)
 from agent_drift_monitor.judges.prompt import (
     SELF_EVAL_MARKER,
     VERDICT_SCHEMA,
@@ -106,9 +113,20 @@ def test_claude_cli_judge_builds_headless_call() -> None:
     assert "--no-session-persistence" in argv
 
 
-def test_claude_cli_judge_failure_returns_none() -> None:
+def test_claude_cli_judge_failure_raises() -> None:
     judge = ClaudeCliJudge(model="m", runner=lambda argv, timeout: (1, GOOD))
-    assert judge.judge("p") is None
+    with pytest.raises(JudgeError, match="exited with status 1"):
+        judge.judge("p")
+
+
+def test_claude_cli_missing_binary_and_timeout_raise() -> None:
+    missing = ClaudeCliJudge(model="m", command="/nonexistent/claude")
+    with pytest.raises(JudgeError, match="could not run"):
+        missing.judge("p")
+    slow = ClaudeCliJudge(model="m", command="sleep", timeout=0.2)
+    slow.argv = lambda prompt: ["sleep", "5"]  # type: ignore[method-assign]
+    with pytest.raises(JudgeError, match="timed out"):
+        slow.judge("p")
 
 
 # -- Anthropic API --------------------------------------------------------
@@ -153,10 +171,66 @@ def test_anthropic_judge_request_shape() -> None:
     assert kw["output_config"]["format"]["schema"] == VERDICT_SCHEMA
 
 
-def test_anthropic_judge_errors_and_refusals_return_none() -> None:
-    assert AnthropicJudge("m", client=fake_client(error=RuntimeError("down"))).judge("p") is None
+def test_anthropic_judge_errors_and_refusals_raise() -> None:
+    with pytest.raises(JudgeError, match="API request failed"):
+        AnthropicJudge("m", client=fake_client(error=RuntimeError("down"))).judge("p")
     refused = fake_client(response=response("", stop_reason="refusal"))
-    assert AnthropicJudge("m", client=refused).judge("p") is None
+    with pytest.raises(JudgeError, match="declined"):
+        AnthropicJudge("m", client=refused).judge("p")
+
+
+# -- OpenAI-compatible (Ollama) ---------------------------------------------
+
+
+def test_openai_compat_request_and_usage() -> None:
+    seen: dict[str, Any] = {}
+
+    def transport(url, body, headers, timeout):
+        seen.update(url=url, body=json.loads(body), headers=headers, timeout=timeout)
+        return {
+            "choices": [{"message": {"content": GOOD}}],
+            "usage": {"prompt_tokens": 512, "completion_tokens": 40},
+        }
+
+    judge = OpenAICompatJudge("qwen3.5:9b", timeout=12, transport=transport)
+    ev = judge.judge("PROMPT")
+    assert ev is not None and ev.verdict is Verdict.LOOPING
+    assert (ev.tokens_in, ev.tokens_out) == (512, 40)
+    assert seen["url"] == "http://localhost:11434/v1/chat/completions"
+    body = seen["body"]
+    assert body["model"] == "qwen3.5:9b" and body["temperature"] == 0
+    assert body["messages"][1] == {"role": "user", "content": "PROMPT"}
+    assert body["response_format"]["json_schema"]["schema"] == VERDICT_SCHEMA
+    assert body["reasoning_effort"] == "none"
+    assert "Authorization" not in seen["headers"]
+
+
+def test_openai_compat_api_key_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def transport(url, body, headers, timeout):
+        seen.update(headers)
+        return {"choices": [{"message": {"content": GOOD}}]}
+
+    judge = OpenAICompatJudge("m", api_key_env="MY_KEY", reasoning_effort="", transport=transport)
+    with pytest.raises(JudgeError, match="MY_KEY"):
+        judge.judge("p")
+    monkeypatch.setenv("MY_KEY", "sk-test")
+    judge.judge("p")
+    assert seen["Authorization"] == "Bearer sk-test"
+    assert "reasoning_effort" not in judge.request("p")
+
+
+def test_openai_compat_bad_responses_raise() -> None:
+    judge = OpenAICompatJudge("m", transport=lambda *a: {"error": "model not found"})
+    with pytest.raises(JudgeError, match="no choices"):
+        judge.judge("p")
+
+
+def test_openai_compat_unreachable_server_raises() -> None:
+    judge = OpenAICompatJudge("m", base_url="http://127.0.0.1:9/v1", timeout=2)
+    with pytest.raises(JudgeError, match=r"cannot reach|timed out"):
+        judge.judge("p")
 
 
 # -- factory / scripted ---------------------------------------------------
@@ -164,6 +238,9 @@ def test_anthropic_judge_errors_and_refusals_return_none() -> None:
 
 def test_make_judge_picks_backend(cfg: Config) -> None:
     assert isinstance(make_judge(cfg), ClaudeCliJudge)
+    cfg.judge = "openai"
+    judge = make_judge(cfg, model="qwen3.5:9b")
+    assert isinstance(judge, OpenAICompatJudge) and judge.model == "qwen3.5:9b"
     cfg.judge = "anthropic"
     pytest.importorskip("anthropic")
     assert isinstance(make_judge(cfg), AnthropicJudge)

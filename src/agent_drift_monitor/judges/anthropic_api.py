@@ -14,6 +14,7 @@ import logging
 from typing import Any
 
 from ..models import Evaluation
+from .base import JudgeError
 from .prompt import SYSTEM_PROMPT, VERDICT_SCHEMA, parse_verdict
 
 log = logging.getLogger(__name__)
@@ -49,15 +50,20 @@ class AnthropicJudge:
     def judge(self, prompt: str) -> Evaluation | None:
         try:
             response = self.client.messages.create(**self.request(prompt))
-        except Exception as exc:  # network, auth, rate limit: stay quiet, retry next pass
+        except Exception as exc:  # network, auth, rate limit: report it, retry next pass
             log.warning("anthropic judge request failed: %s: %s", type(exc).__name__, exc)
-            return None
+            raise JudgeError(f"API request failed: {type(exc).__name__}") from exc
         if getattr(response, "stop_reason", None) == "refusal":
             log.warning("anthropic judge declined the request")
-            return None
+            raise JudgeError("the model declined the request")
         text = "".join(
             getattr(block, "text", "")
             for block in response.content
             if getattr(block, "type", None) == "text"
         )
-        return parse_verdict(text)
+        ev = parse_verdict(text)
+        usage = getattr(response, "usage", None)
+        if ev is not None and usage is not None:
+            ev.tokens_in = getattr(usage, "input_tokens", None)
+            ev.tokens_out = getattr(usage, "output_tokens", None)
+        return ev
