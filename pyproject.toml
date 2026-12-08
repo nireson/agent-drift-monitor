@@ -13,7 +13,7 @@ authors = [{ name = "Nelson Ireson" }]
 requires-python = ">=3.11"
 keywords = ["claude", "claude-code", "agents", "monitoring", "llm-as-judge"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",

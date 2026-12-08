@@ -13,12 +13,19 @@ forget_seconds = 21600     # stop tracking agents silent for 6 hours
 # "claude-cli": runs `claude -p` headlessly and reuses your Claude Code login.
 # "anthropic":  calls the Messages API (pip install 'agent-drift-monitor[api]',
 #               then `ant auth login` or set ANTHROPIC_API_KEY).
+# "ollama" / "openai": any OpenAI-compatible endpoint, e.g. a local Ollama
+#               server. Set judge_model to a local model such as "qwen3.5:9b".
 judge = "claude-cli"
 judge_model = "claude-haiku-5-5"
-judge_command = "claude"
+judge_command = "claude"   # claude-cli only
+judge_base_url = "http://localhost:11434/v1"   # openai/ollama only
+judge_api_key_env = ""     # openai only: name of an env var holding a bearer token
+judge_reasoning_effort = "none"   # openai only: "" to omit for providers that reject it
 judge_timeout = 60.0
 judge_concurrency = 4
 min_confidence = 0.6       # ignore drift/loop/stuck verdicts below this
+min_tool_calls = 2         # don't judge an active agent before it has made this many tool calls
+confirm_passes = 1         # 2 = need two actionable verdicts in a row before alerting/nudging
 
 # Scope (substring match on the agent's working directory) ----------------------
 watch_only = []            # if non-empty, only these
