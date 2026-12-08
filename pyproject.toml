@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "agent-drift-monitor"
 version = "0.1.0"
-description = "Watch every Claude Code session on a machine and flag agents that drift off task, loop, or get stuck."
+description = "Watch coding agents (Claude Code natively; SWE-agent, SWE-smith and weave-agent logs through readers) and flag the ones that drift off task, loop, or get stuck."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Nelson Ireson" }]
 requires-python = ">=3.11"
-keywords = ["claude", "claude-code", "agents", "monitoring", "llm-as-judge"]
+keywords = ["claude", "claude-code", "swe-agent", "agents", "monitoring", "llm-as-judge"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",

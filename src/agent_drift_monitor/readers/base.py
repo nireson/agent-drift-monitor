@@ -242,5 +242,21 @@ def write_transcript(
     return lines
 
 
+def shift_to(lines: list[dict[str, Any]], end: float) -> list[dict[str, Any]]:
+    """Move every timestamp by the same amount so the last line is at ``end``.
+
+    Gaps between lines are kept. Used to replay an old run as if it had just
+    happened, so ``check`` (which skips long-quiet agents) will judge it.
+    """
+    from ..transcript import parse_timestamp
+
+    if not lines:
+        return lines
+    offset = end - parse_timestamp(lines[-1].get("timestamp"))
+    for obj in lines:
+        obj["timestamp"] = iso(parse_timestamp(obj.get("timestamp")) + offset)
+    return lines
+
+
 def to_jsonl(lines: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(obj, ensure_ascii=False) + "\n" for obj in lines)

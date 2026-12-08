@@ -31,5 +31,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked --all-extras
       - run: uv run pytest
-      # The demo uses the offline scripted judge: no network, no secrets.
+      # The demo replays a recorded qwen3.5:9b run: no network, no secrets.
       - run: uv run drift-monitor demo --fast
+      # Real public trajectories: labels recomputed from the committed
+      # transcripts, then the recorded qwen3.5:9b verdicts replayed offline.
+      - run: uv run drift-monitor eval --check-labels
+      - run: uv run drift-monitor eval

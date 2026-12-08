@@ -281,11 +281,12 @@ def cmd_eval(cfg: Config, args: argparse.Namespace) -> int:
 def cmd_convert(cfg: Config, args: argparse.Namespace) -> int:
     """Turn another agent's logs into Claude Code transcripts the monitor can read."""
     from .readers import READERS, iter_records, to_jsonl, write_transcript
-    from .readers.base import session_id_for
+    from .readers.base import session_id_for, shift_to
     from .synthetic import encode_cwd
 
     reader = READERS[args.format]
     projects = args.claude_home / "projects"
+    now = time.time()
     written = bad = 0
     for n, record in iter_records(args.input):
         if record is None:
@@ -300,11 +301,16 @@ def cmd_convert(cfg: Config, args: argparse.Namespace) -> int:
         folder = projects / encode_cwd(traj.cwd)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{session_id_for(traj.source, traj.record_id)}.jsonl"
-        path.write_text(to_jsonl(write_transcript(traj)), encoding="utf-8")
+        lines = write_transcript(traj)
+        if not args.keep_times:
+            lines = shift_to(lines, now)
+        path.write_text(to_jsonl(lines), encoding="utf-8")
         written += 1
         extra = f", {traj.skipped} entries skipped" if traj.skipped else ""
         print(f"{traj.record_id}: {len(traj.tool_steps)} tool calls -> {path}{extra}")
     print(f"\n{plural(written, 'transcript')} written under {projects}, {bad} records skipped")
+    if not args.keep_times:
+        print("Each run was moved in time to end now (gaps kept), so `check` will judge it.")
     if written:
         print(f"Judge them once with: CLAUDE_HOME={args.claude_home} drift-monitor check")
     return 0 if written else 1
@@ -628,6 +634,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("converted"),
         help="write DIR/projects/<cwd>/<session>.jsonl (default ./converted)",
+    )
+    conv.add_argument(
+        "--keep-times",
+        action="store_true",
+        help="keep the log's own (or synthetic) times instead of moving each run to end now",
     )
     check = add("check", cmd_check, "judge the newest agents once; sends nothing")
     check.add_argument(

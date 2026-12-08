@@ -191,7 +191,9 @@ Only the transcript parser knows about Claude Code. The rest is a general patter
 - **A customer-reply bot drifting off policy.** The goal is the policy summary, events are the bot's outgoing messages, and "drifting" means promising things the policy doesn't allow. Here you would set `confirm_passes = 2` and keep record-only mode.
 - **A scraper looping on 403s.** The repeated-failure signal catches it without any model call. The judge adds the "why" and suggests backing off.
 
-This is the kind of supervision I set up for small teams through Tidemill. For a small team I'd scope a setup at about a week: point the reader at your agents' logs, write down what "on task" means for each job, tune the signals and thresholds against a few days of real runs, and route nudges to wherever your team already looks (Slack, email, a ticket). If that is useful to you, reach me through my [GitHub profile](https://github.com/nireson).
+There are now working readers for SWE-agent, SWE-smith and weave-agent logs (`drift-monitor convert`), and [docs/adapting.md](docs/adapting.md) walks through writing one for your own agent. A setup for a team means pointing a reader at your agents' logs, writing down what "on task" means for each job, tuning the signals and thresholds against real runs, and routing nudges to wherever your team already looks (Slack, email, a ticket).
+
+**Want this for your team?** I set up this kind of supervision through [Tidemill](https://tidemillworks.com).
 
 ## Limitations
 
