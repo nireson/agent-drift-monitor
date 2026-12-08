@@ -17,6 +17,8 @@ expensive and runs on its own, slower cadence in the engine.
 from __future__ import annotations
 
 import json
+import logging
+import stat
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -26,6 +28,15 @@ from . import transcript
 from .config import Config
 from .judges.prompt import SELF_EVAL_MARKER
 from .models import Agent, Event, Status
+
+log = logging.getLogger(__name__)
+
+#: A transcript bigger than this is read from its tail on first sight, after a
+#: skim of its head for the goal. Only the last ``recent_window`` events are
+#: kept anyway, so parsing hundreds of MB of history would be wasted work.
+BIG_FILE = 8 * 1024 * 1024
+TAIL_BYTES = 2 * 1024 * 1024
+HEAD_BYTES = 1024 * 1024
 
 #: Tool calls that end a sub-agent's run: it returned its result to the caller.
 TERMINAL_TOOLS = frozenset({"StructuredOutput", "SubagentHandback"})
@@ -37,52 +48,89 @@ class Monitor:
         self.clock = clock
         self.agents: dict[str, Agent] = {}
         self._meta_mtime: dict[str, float] = {}
+        self.read_errors: dict[str, str] = {}  # transcripts skipped in the last poll
 
     def _transcripts(self) -> Iterator[Path]:
         yield from find_transcripts(self.cfg.projects_dir)
 
     def poll(self) -> dict[str, list[Event]]:
-        """Run one scan. Returns ``{session_id: new_events}`` for agents that changed."""
+        """Run one scan. Returns ``{session_id: new_events}`` for agents that changed.
+
+        A transcript that can't be read (permissions, a directory named
+        ``*.jsonl``, an I/O error) is skipped and counted in :attr:`read_errors`;
+        it never stops the scan for every other agent.
+        """
         changes: dict[str, list[Event]] = {}
+        self.read_errors = {}
         horizon = self.clock() - self.cfg.forget_seconds
         for path in self._transcripts():
             try:
-                st = path.stat()
-            except OSError:
+                new_events = self._poll_one(path, horizon)
+            except Exception as exc:  # one bad file must not stop the scan
+                self.read_errors[str(path)] = f"{type(exc).__name__}: {exc}"
+                log.warning("skipped %s: %s", path, exc)
                 continue
-            size = st.st_size
-            sid = path.stem
-            agent = self.agents.get(sid)
-            if agent is None and st.st_mtime < horizon:
-                continue  # untouched for longer than the forget window: don't parse it
-            if agent is None:
-                agent = self.agents[sid] = Agent(session_id=sid, transcript=path)
-                agent.is_subagent = "subagents" in path.parts
-                if agent.is_subagent:
-                    agent.parent_id = path.parts[path.parts.index("subagents") - 1]
-            elif size < agent.offset:
-                agent.offset = 0  # truncated or replaced: start over
-            if agent.is_subagent:
-                self._read_meta(agent, path)
-            if size == agent.offset:
-                continue
-
-            agent.offset, lines = transcript.read_new(path, agent.offset)
-            new_events: list[Event] = []
-            for line in lines:
-                if line.raw is not None:
-                    self._apply_meta(agent, line.raw)
-                new_events.extend(line.events)
-            for ev in new_events:
-                agent.last_activity = max(agent.last_activity, ev.ts)
             if new_events:
-                agent.recent = (agent.recent + new_events)[-self.cfg.recent_window :]
-                changes[sid] = new_events
+                changes[path.stem] = new_events
 
         now = self.clock()
         self._reclassify(now)
         self._forget_stale(now)
         return changes
+
+    def _poll_one(self, path: Path, horizon: float) -> list[Event]:
+        try:
+            st = path.stat()
+        except OSError:
+            return []
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        size = st.st_size
+        sid = path.stem
+        agent = self.agents.get(sid)
+        if agent is None and st.st_mtime < horizon:
+            return []  # untouched for longer than the forget window: don't parse it
+        if agent is None:
+            agent = Agent(session_id=sid, transcript=path)
+            agent.is_subagent = "subagents" in path.parts
+            if agent.is_subagent:
+                agent.parent_id = path.parts[path.parts.index("subagents") - 1]
+            project = _project_dir(path, self.cfg.projects_dir)
+            agent.project_hint = project
+            if size > BIG_FILE:
+                self._skim_head(agent, path)
+                agent.offset = transcript.line_start_after(path, size - TAIL_BYTES)
+            self.agents[sid] = agent
+        elif size < agent.offset:
+            agent.offset = 0  # truncated or replaced: start over
+        if agent.is_subagent:
+            self._read_meta(agent, path)
+        if size == agent.offset:
+            return []
+
+        new_events: list[Event] = []
+        keep = self.cfg.recent_window
+        for end, line in transcript.iter_new(path, agent.offset):
+            agent.offset = end
+            if line.raw is not None:
+                self._apply_meta(agent, line.raw)
+            if line.events:
+                new_events.extend(line.events)
+                if len(new_events) > 4 * keep:
+                    new_events = new_events[-keep:]  # a long backlog: keep memory flat
+        for ev in new_events:
+            agent.last_activity = max(agent.last_activity, ev.ts)
+        if new_events:
+            agent.recent = (agent.recent + new_events)[-keep:]
+        return new_events
+
+    def _skim_head(self, agent: Agent, path: Path) -> None:
+        """Read the start of a big transcript for its goal and cwd only."""
+        for _, line in transcript.iter_new(path, 0, limit=HEAD_BYTES):
+            if line.raw is not None:
+                self._apply_meta(agent, line.raw)
+            if agent.goal_prompt and agent.cwd and not agent.goal_wrapped:
+                return
 
     @staticmethod
     def _apply_meta(agent: Agent, obj: dict[str, Any]) -> None:
@@ -203,4 +251,14 @@ def find_transcripts(projects_dir: Path) -> list[Path]:
     """Every agent transcript under ``projects_dir``, sessions and sub-agents alike."""
     if not projects_dir.is_dir():
         return []
-    return sorted(p for p in projects_dir.rglob("*.jsonl") if p.name not in NOT_TRANSCRIPTS)
+    return sorted(
+        p for p in projects_dir.rglob("*.jsonl") if p.name not in NOT_TRANSCRIPTS and p.is_file()
+    )
+
+
+def _project_dir(path: Path, projects_dir: Path) -> str:
+    """The encoded project folder a transcript lives in, e.g. ``-home-dev-app``."""
+    try:
+        return path.relative_to(projects_dir).parts[0]
+    except (ValueError, IndexError):
+        return ""

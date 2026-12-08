@@ -1,0 +1,239 @@
+"""Malformed, odd and huge transcripts: one bad file must never stop the monitor."""
+
+from __future__ import annotations
+
+import itertools
+import json
+from pathlib import Path
+
+from agent_drift_monitor import cli, transcript
+from agent_drift_monitor import monitor as monitor_mod
+from agent_drift_monitor.config import Config, ConfigError
+from agent_drift_monitor.dashboard import evidence, fit_labels
+from agent_drift_monitor.engine import Engine
+from agent_drift_monitor.judges import ScriptedJudge
+from agent_drift_monitor.judges.openai_compat import OpenAICompatJudge
+from agent_drift_monitor.models import Agent, Event
+from agent_drift_monitor.monitor import Monitor
+from agent_drift_monitor.notify import Notifier
+from agent_drift_monitor.synthetic import iso
+from conftest import T0, FakeClock
+
+ODD_VALUES = [None, "oops", 3, 1.5, True, [1, 2], ["x"], {}, {"a": 1}, [{"type": 7}], [None]]
+
+
+def test_parse_line_never_raises_on_odd_shapes() -> None:
+    for role, message, content in itertools.product(["user", "assistant"], ODD_VALUES, ODD_VALUES):
+        for obj in (
+            {"type": role, "message": message},
+            {"type": role, "message": {"content": content}},
+            {"type": role, "message": {"content": [{"type": "tool_use", "input": content}]}},
+            {"type": role, "message": {"content": [{"type": "tool_result", "content": content}]}},
+            {
+                "type": role,
+                "timestamp": content,
+                "message": {"content": [{"type": "text", "text": content}]},
+            },
+        ):
+            parsed = transcript.parse_line(json.dumps(obj))
+            assert parsed.raw is not None
+            transcript.prompt_parts(parsed.raw)  # must not raise either
+
+
+def _write(path: Path, *objs: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        for o in objs:
+            f.write((o if isinstance(o, str) else json.dumps(o)) + "\n")
+
+
+def _tool(ts: float, cmd: str) -> dict:
+    return {
+        "type": "assistant",
+        "timestamp": iso(ts),
+        "cwd": "/home/dev/app",
+        "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]},
+    }
+
+
+def test_malformed_message_does_not_hide_other_agents(cfg: Config) -> None:
+    clock = FakeClock()
+    bad = cfg.projects_dir / "-a" / "a.jsonl"
+    _write(
+        bad,
+        {"type": "user", "timestamp": iso(T0), "message": {"content": "Fix foo"}},
+        {"type": "assistant", "message": "oops"},
+        {"type": "assistant", "message": [1, 2]},
+        _tool(T0 + 1, "pytest"),
+    )
+    good = cfg.projects_dir / "-b" / "b.jsonl"
+    _write(good, {"type": "user", "timestamp": iso(T0), "message": {"content": "Fix bar"}})
+    m = Monitor(cfg, clock=clock)
+    m.poll()
+    assert {a.session_id for a in m.watched_agents()} == {"a", "b"}
+    assert m.agents["a"].tool_calls == 1
+
+
+def test_directory_named_jsonl_is_ignored(cfg: Config) -> None:
+    (cfg.projects_dir / "-x" / "dir.jsonl").mkdir(parents=True)
+    _write(cfg.projects_dir / "-x" / "ok.jsonl", {"type": "user", "message": {"content": "hi"}})
+    m = Monitor(cfg, clock=FakeClock())
+    m.poll()
+    assert "ok" in m.agents and "dir" not in m.agents
+
+
+def test_unreadable_file_is_skipped_and_reported(cfg: Config, monkeypatch) -> None:
+    _write(cfg.projects_dir / "-x" / "a.jsonl", {"type": "user", "message": {"content": "A"}})
+    _write(cfg.projects_dir / "-x" / "b.jsonl", {"type": "user", "message": {"content": "B"}})
+    real = transcript.iter_new
+
+    def flaky(path, offset, limit=None):
+        if path.name == "a.jsonl":
+            raise PermissionError("denied")
+        return real(path, offset, limit)
+
+    monkeypatch.setattr(transcript, "iter_new", flaky)
+    problems: list[str] = []
+    engine = Engine(
+        cfg,
+        judge=ScriptedJudge([]),
+        notifier=Notifier(cfg, sender=lambda *_: None),
+        on_problem=problems.append,
+    )
+    engine.monitor.poll()
+    assert "b" in engine.monitor.agents
+    assert any("denied" in e for e in engine.monitor.read_errors.values())
+    for path, err in engine.monitor.read_errors.items():
+        engine._problem(f"skipped transcript {Path(path).name}: {err}")
+        engine._problem(f"skipped transcript {Path(path).name}: {err}")
+    assert len(problems) == 1  # said once, not every poll
+
+
+def test_agent_without_goal_is_not_judged(cfg: Config) -> None:
+    clock = FakeClock(T0 + 10)
+    _write(cfg.projects_dir / "-x" / "nogoal.jsonl", *(_tool(T0 + i, "ls") for i in range(3)))
+    engine = Engine(
+        cfg, judge=ScriptedJudge([]), notifier=Notifier(cfg, sender=lambda *_: None), clock=clock
+    )
+    engine.monitor.poll()
+    assert engine.monitor.agents["nogoal"].tool_calls == 3
+    assert engine.judgeable() == []
+    assert engine.goalless() == 1
+
+
+def test_big_transcript_reads_head_and_tail_only(cfg: Config, monkeypatch) -> None:
+    monkeypatch.setattr(monitor_mod, "BIG_FILE", 50_000)
+    monkeypatch.setattr(monitor_mod, "TAIL_BYTES", 5_000)
+    path = cfg.projects_dir / "-home-dev-app" / "big.jsonl"
+    _write(
+        path,
+        {
+            "type": "user",
+            "timestamp": iso(T0),
+            "cwd": "/home/dev/app",
+            "message": {"content": "Ship the release"},
+        },
+    )
+    _write(path, *(_tool(T0 + 1, f"ls {i}") for i in range(2000)))
+    _write(path, *(_tool(T0 + 5, "pytest -x") for i in range(5)))
+    m = Monitor(cfg, clock=FakeClock(T0 + 10))
+    m.poll()
+    a = m.agents["big"]
+    assert a.goal_prompt == "Ship the release"
+    assert a.recent[-1].summary == "Bash pytest -x"
+    assert a.offset == path.stat().st_size
+    assert len(a.recent) <= cfg.recent_window
+
+
+def test_oversized_line_becomes_a_stub(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(transcript, "MAX_LINE_BYTES", 1000)
+    path = tmp_path / "t.jsonl"
+    huge = {
+        "type": "user",
+        "timestamp": iso(T0),
+        "cwd": "/w",
+        "message": {"content": [{"type": "tool_result", "content": "x" * 50_000}]},
+    }
+    _write(path, huge, _tool(T0 + 1, "ls"))
+    offset, lines = transcript.read_new(path, 0)
+    assert offset == path.stat().st_size
+    assert lines[0].raw == {
+        "type": "user",
+        "timestamp": iso(T0),
+        "cwd": "/w",
+        "message": lines[0].raw["message"],
+    }
+    assert lines[0].events[0].kind == "tool_result"
+    assert lines[1].events[0].summary == "Bash ls"
+
+
+def test_oversized_partial_line_waits_for_the_writer(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(transcript, "MAX_LINE_BYTES", 1000)
+    path = tmp_path / "t.jsonl"
+    path.write_text('{"type": "user", "message": "' + "x" * 5000)  # no newline yet
+    assert transcript.read_new(path, 0) == (0, [])
+
+
+def test_label_falls_back_to_project_folder() -> None:
+    a = Agent("big", Path("x"), project_hint="-tmp-big")
+    assert a.label == "big:big"
+    assert Agent("s", Path("x")).label == "?:s"
+
+
+def test_fit_labels_drops_prefix_on_every_row() -> None:
+    labels = [
+        "github-portfolio-builds › p3:goal:lead-hunter:a1b2c3d4",
+        "github-portfolio-builds › worker:b1b2c3d4",
+        "app:c1c2c3d4",
+    ]
+    out = fit_labels(labels, 34)
+    assert out == ["p3:goal:lead-hunter:a1b2c3d4", "worker:b1b2c3d4", "app:c1c2c3d4"]
+    assert fit_labels(labels[1:], 60) == labels[1:]
+
+
+def test_evidence_collapses_repeated_successful_calls() -> None:
+    a = Agent("s", Path("x"))
+    a.recent = [Event(T0, "tool_use", "Bash ls", tool="Bash") for _ in range(3)]
+    assert evidence(a) == "Bash ls ×3"
+
+
+def test_judge_enum_error_lists_aliases() -> None:
+    try:
+        Config(judge="olama").validate()
+    except ConfigError as exc:
+        assert "ollama" in str(exc)
+    else:
+        raise AssertionError("expected ConfigError")
+
+
+def test_base_url_needs_a_scheme() -> None:
+    try:
+        Config(judge="openai", judge_base_url="localhost:11434/v1").validate()
+    except ConfigError as exc:
+        assert "http://" in str(exc)
+    else:
+        raise AssertionError("expected ConfigError")
+
+
+def test_preflight_suggests_v1_on_404(monkeypatch) -> None:
+    import io
+    import urllib.error
+    import urllib.request
+
+    def fake(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    judge = OpenAICompatJudge(model="m", base_url="http://localhost:11434")
+    assert "http://localhost:11434/v1" in (judge.preflight() or "")
+
+
+def test_agents_cli_survives_bad_files(cfg: Config, capsys) -> None:
+    (cfg.projects_dir / "-x" / "dir.jsonl").mkdir(parents=True)
+    _write(
+        cfg.projects_dir / "-x" / "a.jsonl",
+        {"type": "assistant", "message": "oops"},
+        {"type": "user", "message": {"content": "Do it"}},
+    )
+    assert cli.main(["agents"]) == 0
+    assert "Do it" in capsys.readouterr().out

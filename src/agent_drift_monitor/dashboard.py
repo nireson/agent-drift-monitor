@@ -129,6 +129,19 @@ def fit(text: str, width: int) -> str:
     return text[: width - 1 - tail] + "…" + text[-tail:]
 
 
+def fit_labels(labels: list[str], width: int) -> list[str]:
+    """Fit a column of labels so they stay aligned.
+
+    When any ``project › role`` label is too wide, the project prefix is dropped
+    from every such row (rather than cut to a different length on each), so
+    the column reads evenly. Each label is then fitted on its own.
+    """
+    clean = [sanitize(x) for x in labels]
+    if any(len(x) > width and " › " in x for x in clean):
+        clean = [x.partition(" › ")[2] or x for x in clean]
+    return [fit(x, width) for x in clean]
+
+
 def wrap(
     label: str, text: str, width: int, indent: int = 7, max_lines: int | None = None
 ) -> list[str]:
@@ -167,14 +180,25 @@ def rule(title: str, style: Style, width: int) -> str:
 
 
 def evidence(agent: Any, verdict: str = "", n: int = 2) -> str:
-    """What a flag is about: the repeated failing call for a loop, else the last calls."""
+    """What a flag is about: the repeated failing call for a loop, else the last calls.
+
+    Identical consecutive calls are collapsed to ``call ×N``.
+    """
     if verdict == "looping":
         from .signals import repeated_failure
 
         if rep := repeated_failure(agent.recent):
             return f"{rep[0]}  ×{rep[1]}, failed each time"
-    calls = [shorten(e.summary, 60) for e in agent.recent if e.kind == "tool_use"][-n:]
-    return " · ".join(calls)
+    runs: list[list[Any]] = []
+    for e in agent.recent:
+        if e.kind != "tool_use":
+            continue
+        if runs and runs[-1][0] == e.summary:
+            runs[-1][1] += 1
+        else:
+            runs.append([e.summary, 1])
+    parts = [shorten(s, 60) + (f" ×{k}" if k > 1 else "") for s, k in runs[-n:]]
+    return " · ".join(parts)
 
 
 # -- verdict lines (watch + demo) -------------------------------------------
@@ -186,11 +210,13 @@ def render_judgements(
     width: int | None = None,
     show_evidence: bool = True,
     suggest: bool = False,
+    verbose: bool = False,
 ) -> list[str]:
     """Lines for one judge pass. Quiet agents are folded into one line.
 
     ``suggest`` shows the judge's nudge even though nothing was recorded or
-    sent (``drift-monitor check``).
+    sent (``drift-monitor check``). ``verbose`` gives every verdict its own
+    line and reason, on-task ones included.
     """
     width = width or term_width()
     out: list[str] = []
@@ -223,11 +249,12 @@ def render_judgements(
             out.extend(wrap("why", ev.reasoning, width))
             continue
         if not ev.actionable:
-            if v == "done":
+            if v == "done" or verbose:
                 out.append(f"   {style.verdict(v, 11)} {name}")
                 out.extend(wrap("why", ev.reasoning, width))
             else:
-                quiet.append(name.rsplit(":", 1)[0])  # drop the session id
+                # Drop the session id; keep "project › role" together when wrapping.
+                quiet.append(name.rsplit(":", 1)[0].replace(" › ", "\u00a0›\u00a0"))
             continue
         conf = style.dim(f"{ev.confidence:.2f}")
         seen = evidence(r.agent, v) if show_evidence else ""
@@ -327,18 +354,18 @@ def render_status(
         out.append(style.dim(f"{plural(n, 'unreadable transcript')} hidden"))
     out.append("")
     if not agents:
-        out.append("  (no agents being tracked)")
+        out.append("   (no agents being tracked)")
     # glyph, label, status (8), when (10), verdict (~12)
-    label_w = min(max([len(a["label"]) for a in agents] + [20]), max(20, width - 38))
+    label_w = min(max([len(a["label"]) for a in agents] + [20]), max(20, width - 39))
+    labels = fit_labels([a["label"] for a in agents], label_w)
     text_w = width - 14
-    for a in agents:
+    for a, label in zip(agents, labels, strict=True):
         ev = a.get("last_eval")
         verdict = style.verdict(ev["verdict"]) if ev else style.dim("· not judged")
         status = _display_status(a)
         glyph = STATUS_GLYPH.get(status, "?")
         when = "" if status == "active" else f"{fmt_age(a['idle_seconds'])} ago"
-        label = fit(a["label"], label_w)
-        out.append(f"  {glyph} {label:<{label_w}}  {status:<8} {when:<8} {verdict}")
+        out.append(f"   {glyph} {label:<{label_w}}  {status:<8} {when:<8} {verdict}")
         if verbose:
             out.extend(wrap("goal", a["goal"], width, max_lines=6))
         else:
@@ -369,15 +396,15 @@ def render_interventions(
     style = Style(color)
     width = width or term_width()
     now = now if now is not None else time.time()
-    label_w = min(max([len(r.get("label", "")) for r in rows] + [12]), max(12, width - 47))
+    label_w = min(max([len(r.get("label", "")) for r in rows] + [12]), max(12, width - 46))
+    labels = fit_labels([r.get("label", "") for r in rows], label_w)
     out = [style.bold(plural(len(rows), "nudge")) + style.dim("  (newest last)"), ""]
-    for r in rows:
+    for r, label in zip(rows, labels, strict=True):
         where = "sent to tmux" if r.get("delivered") else "recorded"
         if r.get("repeat"):
             where += f" (repeat #{r['repeat'] + 1})"
-        label = fit(r.get("label", ""), label_w)
         out.append(
-            f"  {fmt_age(now - r.get('at', now)):>5} ago  {label:<{label_w}}  "
+            f"   {fmt_age(now - r.get('at', now)):<4} ago  {label:<{label_w}}  "
             f"{style.verdict(r.get('verdict', ''), 11)} {style.dim(where)}"
         )
         if verbose:

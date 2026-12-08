@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from . import signals
@@ -118,6 +119,7 @@ class Engine:
         intervener: Intervener | None = None,
         clock: Callable[[], float] = time.time,
         on_judgements: Callable[[list[Judgement]], None] | None = None,
+        on_problem: Callable[[str], None] | None = None,
     ) -> None:
         self.cfg = config
         self.clock = clock
@@ -126,6 +128,8 @@ class Engine:
         self.notifier = notifier or Notifier(config, clock=clock)
         self.intervener = intervener or make_intervener(config, clock=clock)
         self.on_judgements = on_judgements
+        self.on_problem = on_problem
+        self._reported: set[str] = set()  # problems already shown, so each prints once
         self.stats = JudgeStats()
         self._stats_lock = threading.Lock()
         self._stop = False
@@ -154,6 +158,8 @@ class Engine:
             started = self.clock()
             try:
                 self.monitor.poll()
+                for path, err in self.monitor.read_errors.items():
+                    self._problem(f"skipped transcript {Path(path).name}: {err}")
                 if inflight is not None and inflight.done():
                     results = self._apply(inflight.result())
                     inflight, self.judging = None, 0
@@ -167,12 +173,19 @@ class Engine:
                         self.judging, self.judging_since = len(pending), started
                         inflight = runner.submit(self._run_calls, pending)
                 self.write_status()
-            except Exception:  # keep the daemon alive through transient errors
+            except Exception as exc:  # keep the daemon alive through transient errors
                 log.exception("cycle failed")
                 inflight, self.judging = None, 0
+                self._problem(f"poll error: {type(exc).__name__}: {exc} (see {self.cfg.log_file})")
             time.sleep(max(0.0, self.cfg.poll_interval - (self.clock() - started)))
         runner.shutdown(wait=False, cancel_futures=True)
         log.info("stopped")
+
+    def _problem(self, msg: str) -> None:
+        """Tell the person watching, once per distinct message. The log gets every one."""
+        if self.on_problem and msg not in self._reported:
+            self._reported.add(msg)
+            self.on_problem(msg)
 
     def _next_backoff(self, results: list[Judgement]) -> float:
         """Back off while the judge is down: every call failing with one cause.
@@ -192,6 +205,10 @@ class Engine:
     def _ready(self, agent: Agent, now: float) -> bool:
         if agent.status not in JUDGEABLE:
             return False
+        if not agent.goal_prompt:
+            # No prompt was found, so there is nothing to measure drift against.
+            # Small judges call any such agent "drifting": a guaranteed false alarm.
+            return False
         if agent.idle_seconds(now) > self.cfg.judge_max_idle:
             # Long-quiet sessions are listed, not judged. Otherwise the first
             # pass after startup spends a call on every old session.
@@ -199,6 +216,16 @@ class Engine:
         # A brand-new agent that has barely started is almost always fine, and
         # small judges like to call it drift. A stalled one is judged anyway.
         return agent.status is Status.STALLED or agent.tool_calls >= self.cfg.min_tool_calls
+
+    def goalless(self, now: float | None = None) -> int:
+        """Agents that would be judged except that no goal was found."""
+        now = now if now is not None else self.clock()
+        limit = self.cfg.judge_max_idle
+        return sum(
+            1
+            for a in self.monitor.watched_agents()
+            if not a.goal_prompt and a.status in JUDGEABLE and a.idle_seconds(now) <= limit
+        )
 
     def judgeable(self, now: float | None = None) -> list[Agent]:
         """Watched agents a judge pass would consider, most recent first."""

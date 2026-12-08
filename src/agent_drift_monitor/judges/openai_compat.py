@@ -108,7 +108,10 @@ class OpenAICompatJudge:
         except JudgeError as exc:
             return str(exc)
         except (OSError, ValueError) as exc:
-            return f"cannot reach {url}: {getattr(exc, 'reason', exc)}"
+            problem = f"cannot reach {url}: {getattr(exc, 'reason', exc)}"
+            if getattr(exc, "code", None) == 404 and not self.base_url.endswith("/v1"):
+                problem += f"; did you mean judge_base_url = {self.base_url + '/v1'!r}?"
+            return problem
         if self.model not in ids:
             hint = ""
             if ":11434" in self.base_url:

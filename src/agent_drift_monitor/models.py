@@ -88,6 +88,7 @@ class Agent:
     role: str = ""  # sub-agent name or description from its .meta.json, if any
     parent_id: str = ""  # the session that spawned this sub-agent
     finished: bool = False  # .meta.json says the sub-agent finished
+    project_hint: str = ""  # encoded project folder name, used when cwd is missing
     goal_wrapped: bool = False  # goal came from a harness wrapper; a later task may refine it
 
     # live tracking state
@@ -106,8 +107,21 @@ class Agent:
         return self.goal_prompt or "(unknown goal)"
 
     @property
+    def project(self) -> str:
+        """The project folder name: from cwd, else the last part of the encoded folder."""
+        if self.cwd:
+            return Path(self.cwd).name
+        hint = self.project_hint.strip("-")
+        return hint.rsplit("-", 1)[-1] if hint else "?"
+
+    @property
+    def judgeable_goal(self) -> bool:
+        """False when no prompt was found, so there's nothing to judge against."""
+        return bool(self.goal_prompt)
+
+    @property
     def label(self) -> str:
-        project = Path(self.cwd).name if self.cwd else "?"
+        project = self.project
         sid = self.session_id.removeprefix("agent-")[:8]
         if self.role:
             return f"{project} › {self.role}:{sid}"

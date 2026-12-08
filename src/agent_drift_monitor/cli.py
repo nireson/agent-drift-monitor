@@ -18,6 +18,7 @@ from .config import JUDGE_ALIASES, JUDGE_BACKENDS, Config, ConfigError, default_
 from .dashboard import (
     Style,
     fit,
+    fit_labels,
     fmt_age,
     plural,
     render_interventions,
@@ -93,7 +94,11 @@ def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
     if problem := _preflight(judge):
         print(style.red(f"warning   {problem}"))
     print("Verdicts print here as they arrive. Ctrl-C to stop.\n")
-    engine = Engine(cfg, judge=judge, on_judgements=show)
+
+    def problem(msg: str) -> None:
+        print(style.red(f"   ! {msg}"), flush=True)
+
+    engine = Engine(cfg, judge=judge, on_judgements=show, on_problem=problem)
     engine.run()
     return 0
 
@@ -122,22 +127,35 @@ def cmd_agents(cfg: Config, args: argparse.Namespace) -> int:
     print(f"{plural(len(agents), 'agent')} ({summary}); {plural(subs, 'sub-agent')}")
     if hidden := monitor.unreadable():
         print(f"{plural(hidden, 'unreadable transcript')} hidden")
+    _print_read_errors(monitor)
     print()
     width = term_width()
     # label, status (8), "59m ago" (8), kind (9): fit the label into what is left
-    label_w = min(max(len(a.label) for a in agents), max(20, width - 31))
-    for a in agents:
+    label_w = min(max(len(a.label) for a in agents), max(20, width - 34))
+    labels = fit_labels([a.label for a in agents], label_w)
+    for a, label in zip(agents, labels, strict=True):
         kind = "sub-agent" if a.is_subagent else "session"
         when = f"{fmt_age(a.idle_seconds())} ago"
-        print(f"{fit(a.label, label_w):<{label_w}}  {a.status.value:<8} {when:<8} {kind}")
+        print(f"   {label:<{label_w}}  {a.status.value:<8} {when:<8} {kind}")
+        goal = a.goal if a.goal_prompt else "(no goal found: listed, not judged)"
         if args.verbose:
-            for line in wrap("goal:", a.goal, width, indent=4, max_lines=6):
+            for line in wrap("goal", goal, width, max_lines=6):
                 print(line)
             if a.parent_id:
-                print(f"    parent: {sanitize(a.parent_id[:8])}")
+                print(f"       {'parent':<7}{sanitize(a.parent_id[:8])}")
         else:
-            print(f"    goal: {shorten(a.goal, width - 10)}")
+            print(f"       {'goal':<7}{shorten(goal, width - 14)}")
     return 0
+
+
+def _print_read_errors(monitor: Monitor, limit: int = 3) -> None:
+    """Say which transcripts could not be read, instead of crashing on them."""
+    errors = monitor.read_errors
+    if not errors:
+        return
+    print(f"{plural(len(errors), 'transcript')} skipped (read error):", file=sys.stderr)
+    for path, err in list(errors.items())[:limit]:
+        print(f"   {shorten(Path(path).name, 40)}: {shorten(err, 60)}", file=sys.stderr)
 
 
 def cmd_interventions(cfg: Config, args: argparse.Namespace) -> int:
@@ -218,6 +236,9 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
         f"{plural(len(watched), 'agent')} visible · {len(ready)} would be judged "
         f"(active or stalled, quiet < {fmt_age(cfg.judge_max_idle)}) · checking {len(chosen)}"
     )
+    if no_goal := engine.goalless():
+        print(style.dim(f"{plural(no_goal, 'agent')} not judged: no goal found in the transcript"))
+    _print_read_errors(engine.monitor)
     if not chosen:
         print("Nothing to judge right now.")
         return 0
@@ -226,11 +247,12 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
 
         now = time.time()
         total = 0
-        label_w = min(max(len(a.label) for a in chosen), max(20, term_width() - 28))
-        for a in chosen:
+        label_w = min(max(len(a.label) for a in chosen), max(20, term_width() - 29))
+        labels = fit_labels([a.label for a in chosen], label_w)
+        for a, label in zip(chosen, labels, strict=True):
             tokens = (len(SYSTEM_PROMPT) + len(build_prompt(a, now))) // 4
             total += tokens
-            print(f"  {fit(a.label, label_w):<{label_w}}  {a.status.value:<8} ~{tokens:,} tokens")
+            print(f"   {label:<{label_w}}  {a.status.value:<8} ~{tokens:,} tokens")
         dollars = haiku_dollars(total, 80 * len(chosen))
         print(f"\n{plural(len(chosen), 'call')}, ~{total:,} input tokens (about 4 chars/token)")
         print(f"~${dollars:.4f} at Haiku 5.5 prices, $0 on a local model")
@@ -239,7 +261,7 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
     print(style.dim(f"judge {engine.judge_label} · nothing is recorded or sent\n"))
     started = time.monotonic()
     results = engine.judge_pass(chosen)
-    for line in render_judgements(results, style, suggest=True):
+    for line in render_judgements(results, style, suggest=True, verbose=args.verbose):
         print(line)
     if args.verbose:
         # What each verdict was based on: the newest events in its window.
@@ -272,6 +294,7 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
     found = find_transcripts(pdir)
     monitor = Monitor(cfg)
     monitor.poll()
+    _print_read_errors(monitor)
     readable = sum(a.readable for a in monitor.agents.values())
     subs = sum(a.readable and a.is_subagent for a in monitor.agents.values())
     skipped = monitor.unreadable()

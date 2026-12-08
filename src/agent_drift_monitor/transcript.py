@@ -6,7 +6,10 @@ deliberately tolerant: anything it does not recognise is skipped, never fatal.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +34,12 @@ def parse_timestamp(raw: object) -> float:
         return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return 0.0
+
+
+def _message_content(obj: dict[str, Any]) -> object:
+    """``obj["message"]["content"]``, or None when ``message`` isn't an object."""
+    msg = obj.get("message")
+    return msg.get("content") if isinstance(msg, dict) else None
 
 
 def _tool_result_text(content: object) -> str:
@@ -96,7 +105,7 @@ def parse_line(line: str) -> ParsedLine:
         return ParsedLine(obj)
 
     ts = parse_timestamp(obj.get("timestamp"))
-    content = (obj.get("message") or {}).get("content", [])
+    content = _message_content(obj)
     events: list[Event] = []
     if isinstance(content, str):
         if role == "user":
@@ -108,21 +117,95 @@ def parse_line(line: str) -> ParsedLine:
     return ParsedLine(obj, events)
 
 
-def read_new(path: Path, offset: int) -> tuple[int, list[ParsedLine]]:
-    """Read complete lines appended to ``path`` after byte ``offset``.
+#: Lines longer than this are not JSON-decoded in full. Claude Code writes the
+#: whole tool output into a line, so one ``cat`` of a log can be tens of MB.
+#: The line is rebuilt as a stub that keeps its type, timestamp and cwd.
+MAX_LINE_BYTES = 256 * 1024
 
-    Returns ``(new_offset, parsed_lines)``. A trailing partial line (the writer
-    is mid-append) is left in place and picked up on the next call.
+_HEAD_KEYS = re.compile(rb'"(type|timestamp|cwd|isSidechain)"\s*:\s*("(?:[^"\\]|\\.)*"|true|false)')
+
+
+def _stub_line(raw: bytes) -> str:
+    """A small JSON line standing in for an oversized one.
+
+    Keeps the top-level ``type``, ``timestamp`` and ``cwd`` (found by a regex
+    over the line's first and last 4 KB) and one placeholder event, so the
+    activity still counts without decoding a 20 MB tool output.
+    """
+    probe = raw[:4096] + b" " + raw[-4096:]
+    obj: dict[str, Any] = {}
+    for key, val in _HEAD_KEYS.findall(probe):
+        k = key.decode()
+        if k not in obj:
+            with contextlib.suppress(ValueError):
+                obj[k] = json.loads(val)
+    if obj.get("type") == "user":
+        obj["message"] = {"content": [{"type": "tool_result", "content": "(large output)"}]}
+    elif obj.get("type") == "assistant":
+        obj["message"] = {"content": [{"type": "text", "text": "(large message)"}]}
+    return json.dumps(obj)
+
+
+def iter_new(path: Path, offset: int, limit: int | None = None) -> Iterator[tuple[int, ParsedLine]]:
+    """Yield ``(offset_after_line, parsed)`` for each complete line after ``offset``.
+
+    Reads line by line, so memory stays bounded however much is unread.
+    Oversized lines are stubbed (see :data:`MAX_LINE_BYTES`). A trailing partial
+    line (the writer is mid-append) is not yielded and is picked up next time.
+    ``limit`` stops after that many bytes.
     """
     with open(path, "rb") as f:
         f.seek(offset)
-        chunk = f.read()
-    last_nl = chunk.rfind(b"\n")
-    if last_nl == -1:
-        return offset, []
-    complete = chunk[: last_nl + 1]
-    lines = complete.decode("utf-8", errors="replace").splitlines()
-    return offset + len(complete), [parse_line(raw) for raw in lines]
+        pos = offset
+        while limit is None or pos - offset < limit:
+            raw = f.readline(MAX_LINE_BYTES + 1)
+            if not raw:
+                return
+            if len(raw) > MAX_LINE_BYTES and not raw.endswith(b"\n"):
+                # Oversized: skim to the end of the line, keeping its tail.
+                head, tail = raw, raw[-4096:]
+                while True:
+                    more = f.readline(1 << 20)
+                    if not more:
+                        return  # no newline yet: the writer is mid-append
+                    tail = (tail + more)[-4096:]
+                    if more.endswith(b"\n"):
+                        break
+                pos = f.tell()
+                yield pos, parse_line(_stub_line(head[:4096] + tail))
+                continue
+            if not raw.endswith(b"\n"):
+                return
+            pos += len(raw)
+            if len(raw) > MAX_LINE_BYTES:
+                yield pos, parse_line(_stub_line(raw))
+            else:
+                yield pos, parse_line(raw.decode("utf-8", errors="replace"))
+
+
+def read_new(path: Path, offset: int) -> tuple[int, list[ParsedLine]]:
+    """Read complete lines appended to ``path`` after byte ``offset``.
+
+    Returns ``(new_offset, parsed_lines)``. Kept for callers that want a list;
+    the monitor streams with :func:`iter_new`.
+    """
+    lines: list[ParsedLine] = []
+    end = offset
+    for end, parsed in iter_new(path, offset):  # noqa: B007 - end is used after the loop
+        lines.append(parsed)
+    return end, lines
+
+
+def line_start_after(path: Path, pos: int) -> int:
+    """The byte offset of the first line that starts at or after ``pos``."""
+    if pos <= 0:
+        return 0
+    with open(path, "rb") as f:
+        f.seek(pos - 1)
+        if f.read(1) == b"\n":
+            return pos
+        f.readline()
+        return f.tell()
 
 
 #: How much of the opening prompt is kept as the goal. Long prompts keep their
@@ -170,7 +253,7 @@ def prompt_parts(obj: dict[str, Any]) -> tuple[str, str]:
     """
     if obj.get("type") != "user":
         return "", ""
-    content = (obj.get("message") or {}).get("content", "")
+    content = _message_content(obj)
     if isinstance(content, str):
         text = content
     elif isinstance(content, list):

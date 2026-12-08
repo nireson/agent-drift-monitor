@@ -112,7 +112,12 @@ class Config:
     def validate(self) -> None:
         self.judge = JUDGE_ALIASES.get(self.judge, self.judge)
         if self.judge not in JUDGE_BACKENDS:
-            raise ConfigError(f"judge must be one of {JUDGE_BACKENDS}, got {self.judge!r}")
+            names = ", ".join(JUDGE_BACKENDS + tuple(JUDGE_ALIASES))
+            raise ConfigError(f"judge must be one of {names}; got {self.judge!r}")
+        if not self.judge_base_url.startswith(("http://", "https://")):
+            raise ConfigError(
+                f"judge_base_url must start with http:// or https://, got {self.judge_base_url!r}"
+            )
         if self.intervene not in INTERVENE_MODES:
             raise ConfigError(f"intervene must be one of {INTERVENE_MODES}, got {self.intervene!r}")
         if self.judge_concurrency < 1:
