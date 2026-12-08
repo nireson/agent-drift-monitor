@@ -29,7 +29,15 @@ ROWS = 34  # terminal viewport for GIF frames
 LINE_PX = 19
 FONT_PX = 14
 PAD = 18
-WIDTH_PX = 920  # 100 columns of 14px Menlo is about 845px, plus padding
+WIDTH_PX = 920  # 100 columns of 14px monospace is about 845px, plus padding
+SCALE = 2  # render at 2x, then downscale: sharper text than a 1x screenshot
+GIF_WIDTH = 1000
+# Fonts with complete box-drawing glyphs first. Menlo's leave gaps between rows
+# of │ and misalign the corners of the summary box. Fonts are not committed;
+# the first one installed on the rendering machine wins.
+FONT_STACK = (
+    "'JetBrainsMono Nerd Font Mono','JetBrains Mono','DejaVu Sans Mono','SF Mono',Menlo,monospace"
+)
 
 CHROME_CANDIDATES = [
     os.environ.get("CHROME", ""),
@@ -100,8 +108,8 @@ def page(lines: list[str], rows: int) -> str:
     body += "\n" * max(0, rows - len(lines))
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 html,body{{margin:0;background:#0d1117;}}
-pre{{margin:0;padding:{PAD}px;color:#d0d7de;font:{FONT_PX}px/{LINE_PX}px Menlo,Monaco,monospace;
-white-space:pre;}}
+pre{{margin:0;padding:{PAD}px;color:#d0d7de;font:{FONT_PX}px/{LINE_PX}px {FONT_STACK};
+white-space:pre;font-variant-ligatures:none;}}
 </style></head><body><pre>{body}</pre></body></html>"""
 
 
@@ -115,7 +123,7 @@ def shoot(chrome: str, html_text: str, out: Path, rows: int, tmp: Path) -> None:
             "--headless=new",
             "--disable-gpu",
             "--hide-scrollbars",
-            "--force-device-scale-factor=1",
+            f"--force-device-scale-factor={SCALE}",
             f"--screenshot={out}",
             f"--window-size={WIDTH_PX},{height}",
             src.as_uri(),
@@ -172,7 +180,8 @@ def main() -> None:
                 "-i",
                 str(tmp / "list.txt"),
                 "-vf",
-                "split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none",
+                f"scale={GIF_WIDTH}:-1:flags=lanczos,split[a][b];"
+                "[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none",
                 "-loop",
                 "0",
                 str(DOCS / "demo.gif"),

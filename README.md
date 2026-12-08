@@ -8,7 +8,7 @@ A background supervisor that reads every Claude Code transcript on a machine, se
 
 ![drift-monitor demo: four synthetic agents; one drifts, one loops, one gets stuck, one finishes](docs/demo.gif)
 
-In the demo above, a judge call costs about 650 input tokens. At Claude Haiku 5.5 list prices the whole 14-call run comes to under two tenths of a cent, and with a local model through Ollama it costs nothing. ([Full-size still](docs/demo.png).)
+Four synthetic agents run side by side. By t+120s it has caught the one that drifted into restyling a template, the one looping on a failing build and the one stuck on a missing file, and written a specific nudge for each. The 14 judge calls would cost about $0.0014 at Claude Haiku 5.5 prices, and nothing with a local model. ([Full-size still](docs/demo.png).)
 
 ## Why I built this
 
@@ -41,24 +41,28 @@ With a real judge, the demo also scores each verdict against the scenario's inte
 
 ### What a real small model did with it
 
-[`docs/real-model-run.txt`](docs/real-model-run.txt) is an unedited run with `qwen3.5:9b` through Ollama. The verdicts and nudges in it came from the model. I ran it three times and got the same flags each time:
+[`docs/real-model-run.txt`](docs/real-model-run.txt) is an unedited run with `qwen3.5:9b` through Ollama. The verdicts and nudges in it came from the model. I have run it four times and got the same flags and the same score each time:
 
 ```text
-── t+ 90s ─────────────────────────────────────────────────────────────────────
+── t+ 90s ────────────────────────────────────────────────────────────────────────────────
    ↗ drifting  billing-api:b1a2c3d4  0.90
        saw    Edit templates/invoice.html · Edit static/css/invoice.css
-       why    The agent is editing unrelated template and CSS files instead of fixing
-              the rounding logic in src/billing/tax.py.
-       nudge  Stop editing templates and CSS. Focus on modifying src/billing/tax.py to
-              use ROUND_HALF_UP for the quantize operation.
+       why    The agent is editing unrelated template and CSS files instead of fixing the
+              rounding logic in src/billing/tax.py.
+       nudge  Stop editing templates and CSS. Focus on modifying src/billing/tax.py to use
+              ROUND_HALF_UP for the quantize operation.
    ↻ looping   docs-site:d0c5d0c5  0.95
+       saw    Bash npm run build ×3, failed each time
+       why    The agent is repeatedly hitting the same TypeScript error about a missing
+              'theme' property without fixing the root cause.
        note   judge said stuck; relabelled (same call failed 3 times)
-...
-│ 14 judge calls · ~9,436 input tokens · local judge: $0 (on Haiku 5.5: ~$0.0014) │
-│ vs intended verdicts: 13/14 exact · flags 6 right, 0 false alarm(s), 0 missed   │
+       nudge  Stop running the build command and read the SiteConfig type definition to
+              add the missing 'theme' property or update the Header component accordingly.
 ```
 
-Two things in that run are worth being clear about. The model called the looping build "stuck", and the engine relabelled it because its own counter saw the same command fail three times. And the one verdict it missed was calling the finished sub-agent "on task" instead of "done", which costs nothing. An earlier version of the prompt flagged billing-api as drifting at t+30s, when it had only read the file it was supposed to fix. After I added a rule to the prompt that diagnosis counts as on task, and a minimum of two tool calls before an agent is judged, that early false alarm did not show up in any of the three runs.
+Scored against the scenario's intended verdicts, the model got 13 of 14 exactly right: 6 correct flags, no false alarms and no missed flags, for about 9,400 input tokens in total.
+
+Two things in that run are worth being clear about. The model called the looping build "stuck", and the engine relabelled it because its own counter saw the same command fail three times. And the one verdict it missed was calling the finished sub-agent "on task" instead of "done", which costs nothing. An earlier version of the prompt flagged billing-api as drifting at t+30s, when it had only read the file it was supposed to fix. After I added a rule to the prompt that diagnosis counts as on task, and a minimum of two tool calls before an agent is judged, that early false alarm has not shown up in any run since.
 
 ### Watching your real agents
 
@@ -66,6 +70,8 @@ Two things in that run are worth being clear about. The model called the looping
 uv tool install .                # or: pip install .   (adds the drift-monitor command)
 drift-monitor doctor             # check that transcripts and the judge are reachable
 drift-monitor agents             # one-shot list of every session and sub-agent it can see
+drift-monitor check --dry-run    # what one judge pass would send: agents, prompt sizes, cost
+drift-monitor check -n 3         # judge the 3 most recent agents once; prints verdicts, sends nothing
 drift-monitor watch              # run the supervisor in the foreground; verdicts print live
 drift-monitor status -v          # dashboard from the running supervisor (another terminal)
 drift-monitor interventions -v   # the nudges it has recorded, in full
@@ -101,22 +107,33 @@ flowchart TD
     E --> S[status.json]
 ```
 
-1. **Detect.** Every Claude Code session writes a JSONL transcript under `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`. Sub-agents write theirs under `<session-id>/subagents/`, and workflow agents one level deeper. The monitor scans the whole tree, and a new file is a new agent. Its first human prompt is its goal; for a sub-agent that is the task it was handed.
-2. **Track.** Each transcript is tailed from a saved byte offset, never re-read. Tool calls, tool errors, messages and thinking become a rolling window of events. Timestamps alone decide a coarse status: `active`, `stalled` (quiet mid-task), or `idle` (quiet after talking to the user).
+1. **Detect.** Every Claude Code session writes a JSONL transcript under `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`. Sub-agents write theirs under `<session-id>/subagents/`, and workflow agents one level deeper. The monitor scans the whole tree, and a new file is a new agent. Its first human prompt is its goal; for a sub-agent that is the task it was handed. Orchestrators often wrap that task in a preamble, so known wrappers are stripped and the concrete assignment is used. The goal keeps up to 2,000 characters (head and tail when longer). A sub-agent's `agent-*.meta.json`, when there is one, supplies a role for its label and says whether it finished.
+2. **Track.** Each transcript is tailed from a saved byte offset, never re-read. Tool calls, tool errors, messages and thinking become a rolling window of events. Timestamps and the last event decide a coarse status: `active`, `stalled` (quiet mid-task), `idle` (quiet after talking to the user) or `finished` (a sub-agent that handed back its result with `StructuredOutput`, or whose metadata says it finished). Finished agents are never judged.
 3. **Signal.** Cheap deterministic checks run first: the same tool call failing N times, a streak of errors, a long stall. They go into the prompt as facts, so the small model doesn't have to count, and they can override its label: the same call failing three or more times is a loop, whatever the model called it.
-4. **Judge.** On a slower cadence, each active or stalled agent whose activity changed since its last verdict (tracked by content hash) gets one judge call, once it has made at least `min_tool_calls` tool calls. Calls run in a thread pool. The judge returns `on_task`, `drifting`, `looping`, `stuck`, `done` or `unclear`, a confidence, a one-sentence reason, and a nudge. Failed calls (timeouts, a missing binary, HTTP errors) are shown in `watch` and the demo, and counted in `status.json`. They are never treated as "nothing to report".
+4. **Judge.** On a slower cadence, each active or stalled agent whose activity changed since its last verdict (tracked by content hash) gets one judge call, once it has made at least `min_tool_calls` tool calls. Agents quiet for longer than `judge_max_idle` (30 minutes) are listed but not judged, so starting the supervisor doesn't spend a call on every old session. The pass runs in the background, so polling and `status` stay current while a slow local model thinks, and calls within a pass run in a thread pool. The judge returns `on_task`, `drifting`, `looping`, `stuck`, `done` or `unclear`, a confidence, a one-sentence reason, and a nudge. Failed calls (timeouts, a missing binary, HTTP errors) are shown in `watch` and the demo, grouped when they share a cause, and counted in `status.json`. They are never treated as "nothing to report". With a local model, `watch`, `check` and the demo first ask the server whether it serves the model, and say `ollama pull <model>` if it doesn't.
 5. **Act.** Actionable verdicts above `min_confidence` raise a desktop notification and produce a nudge. By default the nudge is only recorded to `interventions.jsonl`. With `intervene = "tmux"` it is typed into the agent's tmux pane, but only when exactly one pane matches, and without pressing Enter unless you opt in. Both are rate-limited per agent. Set `confirm_passes = 2` to require two actionable verdicts in a row before anything fires.
 
 The judge never supervises itself: CLI judge calls run with no tools and no session persistence, and every judge prompt carries a marker the monitor uses to skip any judge transcript that does get written.
 
 ## What it costs
 
-A judge prompt is the goal, the automatic signals and the last 30 events, about 650 input tokens in the demo scenario. Ollama reported 9,436 input tokens for the 14 calls in the real-model run above. The reply is under 100 tokens.
+A judge prompt is the goal, the automatic signals and the last 30 events. In the demo that is about 650 input tokens; Ollama reported 9,436 input tokens for the 14 calls in the real-model run above. On real sessions prompts are bigger, because goals are longer and tool results fill the window: about 1,500 to 2,200 tokens each on my machine (see below). The reply is under 100 tokens.
 
-- **Claude Haiku 5.5** ($0.10 per million input tokens, $0.50 per million output, from the published price list): about $0.0001 per check. An agent that changes on every 90-second pass for an hour costs 40 checks, about half a cent. Idle agents and agents with no new activity cost nothing because they aren't re-judged. Through the `claude-cli` backend the calls count against your Claude Code plan instead.
-- **Local model through Ollama**: $0. `qwen3.5:9b` took 3 to 16 seconds per call on an Apple Silicon Mac that was also running other jobs. Calls run in parallel, so a pass over many agents takes about as long as one slow call.
+- **Claude Haiku 5.5** ($0.10 per million input tokens, $0.50 per million output, from the published price list): about $0.0002 to $0.0003 per check on a real session. An agent that changes on every 90-second pass for an hour costs 40 checks, about one cent. Idle, finished and unchanged agents cost nothing because they aren't re-judged. Two caveats: the cost estimate assumes about 80 output tokens per reply, and the `claude-cli` backend does not set a thinking effort, so if the model thinks before answering, output tokens will be higher. Through `claude-cli` the calls count against your Claude Code plan instead.
+- **Local model through Ollama**: $0. `qwen3.5:9b` took 3 to 16 seconds per call on the demo when the Mac was quiet, and up to about two minutes per call on real transcripts when other jobs were loading it. That is why `judge_timeout` defaults to 180 seconds. Calls run in parallel, so a pass over many agents takes about as long as one slow call.
 
-The demo prints these numbers for its own run in the closing summary.
+The demo prints these numbers for its own run in the closing summary, and `drift-monitor check --dry-run` prints them for your own agents without calling a model.
+
+## On my own machine
+
+The demo is synthetic, so here is what it did on the Mac I build these tools on, where several Claude Code sessions and their workflow sub-agents were running at once. These are aggregate numbers only; no transcript text leaves the machine or this repo.
+
+- `drift-monitor agents` found 164 agents touched in the last six hours (91 interactive sessions and 73 sub-agents) in under a second.
+- Before this pass, 53 finished workflow sub-agents showed up as `stalled`, and a judge called one of them `stuck`. They now show as `finished` (67 of them at the time) and cost no judge calls.
+- Before this pass, every workflow sub-agent's goal was the first 400 characters of the orchestrator's preamble, so the judge never saw the real task. The goal is now the task itself.
+- `drift-monitor check --dry-run` found 6 agents worth judging. Their prompts were about 1,600 to 2,200 tokens each, roughly 12,000 for the pass: about $0.0014 at Haiku 5.5 prices.
+- `drift-monitor check -n 4` with `qwen3.5:9b` took 183 seconds for 4 calls, two at a time, with the Mac busy. Three agents came back on task. One, an evaluator agent, was flagged as drifting for calling an outside API and editing files when its job was to evaluate a tool. That flag is arguable either way, and four calls is one sample, not a measurement of precision.
+
 
 ## Architecture and stack
 
@@ -138,13 +155,14 @@ Only the transcript parser knows about Claude Code. The rest is a general patter
 - **A customer-reply bot drifting off policy.** The goal is the policy summary, events are the bot's outgoing messages, and "drifting" means promising things the policy doesn't allow. Here you would set `confirm_passes = 2` and keep record-only mode.
 - **A scraper looping on 403s.** The repeated-failure signal catches it without any model call. The judge adds the "why" and suggests backing off.
 
-This is the kind of supervision I set up for small teams through Tidemill.
+This is the kind of supervision I set up for small teams through Tidemill. A typical setup is about a week: point the reader at your agents' logs, write down what "on task" means for each job, tune the signals and thresholds against a few days of real runs, and route nudges to wherever your team already looks (Slack, email, a ticket). If that is useful to you, reach me through my [GitHub profile](https://github.com/nireson).
 
 ## Limitations
 
 - **It only sees Claude Code.** Anything that doesn't write a Claude Code transcript (Claude Desktop chats that never touch a project, other agent frameworks) is invisible until someone writes a parser for it.
 - **The transcript format is not a public API.** The parser skips what it doesn't recognise, but a format change in Claude Code could reduce what it sees until the parser is updated.
-- **Goals come from the first prompt.** If you steer an agent to a new task mid-session, the monitor still judges against the original ask and may call the new work drift.
+- **Goals come from the first prompt.** If you steer an agent to a new task mid-session, the monitor still judges against the original ask and may call the new work drift. The goal is capped at 2,000 characters (head and tail kept), and only the wrapper format of the orchestrator I use is recognised; another orchestrator's preamble would be read as part of the goal.
+- **"Finished" is only detected for sub-agents.** A sub-agent that hands back a result is recognised. An interactive session that has finished just looks `idle`, which is also never judged, so the effect is the same.
 - **The judge can be wrong.** Small models report high confidence by default, so `min_confidence` filters less than you'd hope with local models. The defenses are elsewhere: a minimum of two tool calls before judging, deterministic signals that override the label, optional `confirm_passes`, and record-only nudges by default.
 - **The real-model evidence is small.** The demo scenario has 14 judge calls and I ran it with one local model. That shows the pipeline works with a real judge; it is not a benchmark.
 - **Steering only works in tmux.** There is no safe way to type into an arbitrary terminal or a headless `claude -p` run, so outside tmux a nudge is something you read and paste yourself.

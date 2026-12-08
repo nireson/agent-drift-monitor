@@ -117,7 +117,7 @@ def evidence(agent: Any, verdict: str = "", n: int = 2) -> str:
 
         if rep := repeated_failure(agent.recent):
             return f"{rep[0]}  ×{rep[1]}, failed each time"
-    calls = [e.summary for e in agent.recent if e.kind == "tool_use"][-n:]
+    calls = [shorten(e.summary, 60) for e in agent.recent if e.kind == "tool_use"][-n:]
     return " · ".join(calls)
 
 
@@ -160,7 +160,7 @@ def render_judgements(
                 out.append(f"   {style.verdict(v, 11)} {name}")
                 out.extend(wrap("why", ev.reasoning, width))
             else:
-                quiet.append(name.split(":")[0])
+                quiet.append(name.rsplit(":", 1)[0])  # drop the session id
             continue
         conf = style.dim(f"{ev.confidence:.2f}")
         seen = evidence(r.agent, v) if show_evidence else ""

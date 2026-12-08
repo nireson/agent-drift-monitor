@@ -353,7 +353,7 @@ def _run(
         for line in render_judgements(results, style, width):
             out(line)
         for r in results:
-            name = r.agent.label.split(":")[0]
+            name = r.agent.label.rsplit(":", 1)[0]
             if r.acted:
                 first_flag = tick if first_flag is None else first_flag
                 flagged.setdefault(name, r.evaluation.verdict.value if r.evaluation else "")
