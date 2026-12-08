@@ -7,6 +7,8 @@ does not have to count, and they make the judge's job easier to audit.
 
 from __future__ import annotations
 
+import re
+
 from .models import Agent, Event, Status
 
 
@@ -78,6 +80,62 @@ def error_streak(events: list[Event]) -> int:
             break
         streak += 1
     return streak
+
+
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_DIGITS = re.compile(r"\d+")
+
+
+def command_stem(summary: str) -> str:
+    """The tool plus the first two words of its command, ignoring VAR=x prefixes.
+
+    ``Bash DOCKER_BUILDKIT=0 docker build --no-cache .`` -> ``Bash docker build``.
+    Retrying a step with different flags keeps the same stem.
+    """
+    words = summary.split()
+    if not words:
+        return ""
+    rest = [w for w in words[1:] if not _ENV_ASSIGN.match(w)]
+    return " ".join([words[0], *rest[:2]])
+
+
+def _error_key(text: str) -> str:
+    return _DIGITS.sub("#", " ".join(text.lower().split()))[:160]
+
+
+def loop_evidence(events: list[Event], need: int = 3) -> str | None:
+    """Counter-backed evidence that an agent is repeating itself, or None.
+
+    Any one of these is enough:
+
+    * the same tool call appears ``need`` times;
+    * the last ``need`` tool results were all errors;
+    * ``need`` failed results carry the same error text;
+    * the same command stem (``Bash docker build``) failed ``need`` times,
+      which catches a retry loop that only changes the flags.
+
+    A retry that ends in success has none of the last three, and fewer than
+    ``need`` identical calls, so it is not a loop.
+    """
+    if (top := most_repeated_call(events)) and top[1] >= need:
+        return f"{top[0]} ×{top[1]}"
+    errors: dict[str, int] = {}
+    stems: dict[str, int] = {}
+    for summary, failed in _tool_attempts(events):
+        if failed:
+            stem = command_stem(summary)
+            stems[stem] = stems.get(stem, 0) + 1
+    for ev in events:
+        if ev.kind == "tool_result" and ev.is_error and ev.summary:
+            key = _error_key(ev.summary)
+            errors[key] = errors.get(key, 0) + 1
+    if stems and (stem := max(stems, key=lambda k: stems[k])) and stems[stem] >= need:
+        return f"{stem} … failed {stems[stem]}×"
+    if errors and (err := max(errors, key=lambda k: errors[k])) and errors[err] >= need:
+        return f"same error {errors[err]}×"
+    if (streak := error_streak(events)) >= need:
+        return f"last {streak} tool results were errors"
+    return None
 
 
 def collect(agent: Agent, now: float) -> list[str]:

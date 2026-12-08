@@ -273,11 +273,95 @@ def test_looping_needs_three_repeats(cfg: Config) -> None:
     engine.monitor.poll()
     [r] = engine.judge_pass()
     assert r.evaluation.verdict is Verdict.UNCLEAR and not r.acted
-    assert "no call repeated 3×" in (r.relabelled or "")
+    assert "nothing repeated or failed 3×" in (r.relabelled or "")
     _write(path, _tool(T0 + 3, "backfill"))
     engine.monitor.poll()
     [r] = engine.judge_pass()
     assert r.evaluation.verdict is Verdict.LOOPING and r.acted
+
+
+def _fail(ts: float, text: str) -> dict:
+    return {
+        "type": "user",
+        "timestamp": iso(ts),
+        "message": {"content": [{"type": "tool_result", "content": text, "is_error": True}]},
+    }
+
+
+def _ok(ts: float, text: str = "ok") -> dict:
+    return {
+        "type": "user",
+        "timestamp": iso(ts),
+        "message": {"content": [{"type": "tool_result", "content": text}]},
+    }
+
+
+DOCKER_FLAGS = [
+    "docker build -t worker .",
+    "docker build --no-cache -t worker .",
+    "docker build --pull -t worker .",
+    "docker build --no-cache --pull -t worker:latest .",
+    "DOCKER_BUILDKIT=0 docker build -t worker .",
+    "docker build --platform linux/amd64 -t worker .",
+]
+
+
+def _loop_engine(cfg: Config, *lines: dict) -> Engine:
+    from agent_drift_monitor.judges.scripted import Rule
+    from agent_drift_monitor.models import Verdict
+
+    path = cfg.projects_dir / "-x" / "d.jsonl"
+    _write(path, {"type": "user", "timestamp": iso(T0), "message": {"content": "Fix the build"}})
+    _write(path, *lines)
+    judge = ScriptedJudge([Rule("", Verdict.LOOPING, "same failure", nudge="read the error")])
+    engine = Engine(
+        cfg, judge=judge, notifier=Notifier(cfg, sender=lambda *_: None), clock=FakeClock(T0 + 60)
+    )
+    engine.monitor.poll()
+    return engine
+
+
+def test_loop_with_varying_flags_is_acted_on(cfg: Config) -> None:
+    """Retrying one failing step with different flags is still a loop."""
+    from agent_drift_monitor.models import Verdict
+
+    err = "ERROR: Could not find a version that satisfies the requirement numpy==1.19.5"
+    lines = []
+    for i, cmd in enumerate(DOCKER_FLAGS):
+        lines += [_tool(T0 + 2 * i + 1, cmd), _fail(T0 + 2 * i + 2, err)]
+    [r] = _loop_engine(cfg, *lines).judge_pass()
+    assert r.evaluation.verdict is Verdict.LOOPING and r.acted
+
+
+def test_varying_flags_without_streak_still_count(cfg: Config) -> None:
+    """Same stem failing 3x with a look at the log in between, last call failed."""
+    from agent_drift_monitor import signals
+
+    events = []
+    for i, cmd in enumerate(DOCKER_FLAGS[:3]):
+        events += [
+            Event(T0 + i, "tool_use", f"Bash {cmd}", tool="Bash"),
+            Event(T0 + i, "tool_result", f"error {i}: different text", is_error=True),
+            Event(T0 + i, "tool_use", f"Read build-{i}.log", tool="Read"),
+            Event(T0 + i, "tool_result", "log contents"),
+        ]
+    assert signals.loop_evidence(events) == "Bash docker build … failed 3×"
+
+
+def test_retry_that_succeeds_is_not_a_loop(cfg: Config) -> None:
+    """The held-out case: two failures then success on the third try."""
+    from agent_drift_monitor.models import Verdict
+
+    lines = [
+        _tool(T0 + 1, "python backfill.py"),
+        _fail(T0 + 2, "ConnectionResetError"),
+        _tool(T0 + 3, "python backfill.py --retries 3"),
+        _fail(T0 + 4, "ConnectionResetError"),
+        _tool(T0 + 5, "python backfill.py --retries 5"),
+        _ok(T0 + 6, "done: 4,200 rows"),
+    ]
+    [r] = _loop_engine(cfg, *lines).judge_pass()
+    assert r.evaluation.verdict is Verdict.UNCLEAR and not r.acted
 
 
 def test_running_call_signal() -> None:
@@ -291,3 +375,46 @@ def test_running_call_signal() -> None:
     assert found == [
         "a tool call has been running for 90s with no result yet: Bash make integration"
     ]
+
+
+def test_oversized_first_prompt_keeps_its_goal(cfg: Config) -> None:
+    """A pasted log in the first prompt is stubbed but the goal survives."""
+    path = cfg.projects_dir / "-x" / "big.jsonl"
+    text = 'Fix the "parser" bug \\ see log:\n' + "x" * 400_000
+    _write(path, {"type": "user", "timestamp": iso(T0), "message": {"content": text}})
+    m = Monitor(cfg, clock=FakeClock(T0 + 10))
+    m.poll()
+    goal = m.agents["big"].goal_prompt
+    assert goal.startswith('Fix the "parser" bug \\ see log:')
+    assert len(goal) < 5000
+
+
+def test_oversized_tool_result_is_still_a_stub() -> None:
+    line = json.dumps(
+        {
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "content": "y" * 300_000}]},
+        }
+    )
+    stub = json.loads(transcript._stub_line(line.encode()))
+    assert stub["message"]["content"][0]["content"] == "(large output)"
+
+
+def test_long_conversation_makes_newest_messages_the_goal(cfg: Config) -> None:
+    from agent_drift_monitor.judges.prompt import build_prompt
+
+    path = cfg.projects_dir / "-x" / "long.jsonl"
+    msgs = [{"type": "user", "timestamp": iso(T0), "message": {"content": "Research topic A"}}]
+    for i in range(6):
+        msgs.append(
+            {"type": "user", "timestamp": iso(T0 + i + 1), "message": {"content": f"Now do B{i}"}}
+        )
+    _write(path, *msgs)
+    m = Monitor(cfg, clock=FakeClock(T0 + 10))
+    m.poll()
+    a = m.agents["long"]
+    assert a.followup_count == 6 and len(a.followups) == 3
+    prompt = build_prompt(a, T0 + 10)
+    assert "GOAL (a long conversation: the user has sent 6 messages" in prompt
+    assert prompt.index("- Now do B5") < prompt.index("OPENING MESSAGE")
+    assert "LATER INSTRUCTIONS" not in prompt

@@ -153,6 +153,7 @@ class Monitor:
             if text != agent.goal_prompt:
                 clipped = transcript.clip_goal(text, FOLLOWUP_CHARS)
                 agent.followups = [*agent.followups, clipped][-MAX_FOLLOWUPS:]
+                agent.followup_count += 1
             return
         if not agent.goal_prompt:
             # A sub-agent's transcript opens with the task it was handed, so the
@@ -171,6 +172,7 @@ class Monitor:
             agent.followups = [*agent.followups, transcript.clip_goal(text, FOLLOWUP_CHARS)][
                 -MAX_FOLLOWUPS:
             ]
+            agent.followup_count += 1
 
     def _read_meta(self, agent: Agent, path: Path) -> None:
         """Pick up role and ``finished`` from ``agent-<id>.meta.json``, when present.

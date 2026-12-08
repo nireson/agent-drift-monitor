@@ -93,7 +93,20 @@ def build_prompt(agent: Agent, now: float | None = None) -> str:
     signal_block = "\n".join(f"- {s}" for s in found) if found else "- none"
     kind = "sub-agent" if agent.is_subagent else "interactive session"
     later = ""
-    if agent.followups:
+    goal_block = f"GOAL:\n{agent.goal}\n\n"
+    if agent.followup_count > len(agent.followups):
+        # A long chat: the opening prompt may be many topics ago, and small
+        # judges anchor on whatever is labelled GOAL. So the newest requests
+        # become the goal and the opening prompt is background.
+        goal_block = (
+            f"GOAL (a long conversation: the user has sent {agent.followup_count} messages "
+            "since the opening one; these are the newest, newest last, and they set the "
+            "current job):\n"
+            + "\n".join(f"- {t}" for t in agent.followups)
+            + "\n\nOPENING MESSAGE (background only; the work may have moved on from it "
+            f"at the user's request):\n{agent.goal}\n\n"
+        )
+    elif agent.followups:
         later = (
             "LATER INSTRUCTIONS FROM THE USER (newest last; if one changes or replaces "
             "the goal, judge against the newest):\n"
@@ -102,7 +115,7 @@ def build_prompt(agent: Agent, now: float | None = None) -> str:
         )
     return (
         f"{SELF_EVAL_MARKER}\n"
-        f"GOAL:\n{agent.goal}\n\n"
+        f"{goal_block}"
         f"{later}"
         f"AGENT: {agent.label} ({kind}, status={agent.status.value}, "
         f"idle={int(agent.idle_seconds(now))}s)\n\n"

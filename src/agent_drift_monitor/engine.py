@@ -110,7 +110,7 @@ class JudgeStats:
         }
 
 
-#: A "looping" verdict needs some tool call to appear this many times in the window.
+#: A "looping" verdict needs counter evidence this strong (see signals.loop_evidence).
 MIN_LOOP_REPEATS = 3
 
 
@@ -319,13 +319,17 @@ class Engine:
             result.relabelled = f"same call failed {rep[1]} times"
             ev.verdict = Verdict.LOOPING
         elif ev.verdict is Verdict.LOOPING:
-            top = signals.most_repeated_call(agent.recent)
-            if not top or top[1] < MIN_LOOP_REPEATS:
+            if signals.loop_evidence(agent.recent, MIN_LOOP_REPEATS) is None:
                 # Two tries of a flaky network call is a retry, not a loop. A
-                # loop claim has to be backed by the counter, like stuck above.
+                # loop claim has to be backed by the counter, like stuck above:
+                # a call repeated, an error streak, or one step failing again
+                # and again with different flags.
+                top = signals.most_repeated_call(agent.recent)
                 n = top[1] if top else 0
-                result.relabelled = f"judge said looping; no call repeated {MIN_LOOP_REPEATS}×"
-                result.relabelled += f" (most: {n}×)"
+                result.relabelled = (
+                    f"judge said looping; nothing repeated or failed {MIN_LOOP_REPEATS}×"
+                    f" (most: {n}×)"
+                )
                 ev.verdict = Verdict.UNCLEAR
         agent.last_eval = ev
         log.info(

@@ -125,6 +125,33 @@ MAX_LINE_BYTES = 256 * 1024
 _HEAD_KEYS = re.compile(rb'"(type|timestamp|cwd|isSidechain)"\s*:\s*("(?:[^"\\]|\\.)*"|true|false)')
 
 
+#: How much of an oversized user prompt's text the stub keeps.
+STUB_TEXT_BYTES = 4096
+
+_PROMPT_START = re.compile(rb'"(?:content|text)"\s*:\s*"')
+
+
+def _prompt_head(head: bytes) -> str | None:
+    """The first few KB of a user prompt's text, if ``head`` starts a prompt line.
+
+    Tool results (the usual oversized user line) return None.
+    """
+    if b'"tool_result"' in head:
+        return None
+    m = _PROMPT_START.search(head)
+    if not m:
+        return None
+    chunk = head[m.end() : m.end() + STUB_TEXT_BYTES].decode("utf-8", errors="ignore")
+    # Cut at the closing quote if the string ends here, else drop a dangling escape.
+    for _ in range(8):
+        try:
+            return str(json.loads('"' + chunk + '"'))
+        except ValueError:
+            end = re.search(r'(?<!\\)"', chunk)
+            chunk = chunk[: end.start()] if end else chunk[:-1]
+    return None
+
+
 def _stub_line(raw: bytes) -> str:
     """A small JSON line standing in for an oversized one.
 
@@ -140,7 +167,13 @@ def _stub_line(raw: bytes) -> str:
             with contextlib.suppress(ValueError):
                 obj[k] = json.loads(val)
     if obj.get("type") == "user":
-        obj["message"] = {"content": [{"type": "tool_result", "content": "(large output)"}]}
+        text = _prompt_head(raw[: STUB_TEXT_BYTES * 2])
+        if text is not None:
+            # A pasted log in the first prompt: keep its start so the goal
+            # can still be found and the agent judged.
+            obj["message"] = {"role": "user", "content": text + " …"}
+        else:
+            obj["message"] = {"content": [{"type": "tool_result", "content": "(large output)"}]}
     elif obj.get("type") == "assistant":
         obj["message"] = {"content": [{"type": "text", "text": "(large message)"}]}
     return json.dumps(obj)
@@ -172,7 +205,7 @@ def iter_new(path: Path, offset: int, limit: int | None = None) -> Iterator[tupl
                     if more.endswith(b"\n"):
                         break
                 pos = f.tell()
-                yield pos, parse_line(_stub_line(head[:4096] + tail))
+                yield pos, parse_line(_stub_line(head[: STUB_TEXT_BYTES * 2] + tail))
                 continue
             if not raw.endswith(b"\n"):
                 return

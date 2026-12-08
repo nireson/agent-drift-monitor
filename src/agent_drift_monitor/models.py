@@ -89,6 +89,7 @@ class Agent:
     parent_id: str = ""  # the session that spawned this sub-agent
     finished: bool = False  # .meta.json says the sub-agent finished
     followups: list[str] = field(default_factory=list)  # later user prompts, newest last
+    followup_count: int = 0  # all later user prompts seen, including ones dropped from followups
     project_hint: str = ""  # encoded project folder name, used when cwd is missing
     goal_wrapped: bool = False  # goal came from a harness wrapper; a later task may refine it
 
@@ -152,6 +153,7 @@ class Agent:
             "role": self.role,
             "parent_id": self.parent_id,
             "goal": self.goal,
+            "latest": self.followups[-1] if self.followups else "",
             "status": self.status.value,
             "last_activity": self.last_activity,
             "idle_seconds": round(self.idle_seconds(now), 1),
