@@ -13,3 +13,4 @@ venv/
 # runtime state, if someone points DRIFT_MONITOR_STATE inside the repo
 state/
 *.log
+demo-state/

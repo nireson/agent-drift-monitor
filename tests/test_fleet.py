@@ -272,9 +272,15 @@ def test_demo_fits_the_terminal(tmp_path, monkeypatch, cols) -> None:
     lines: list[str] = []
     run_demo(delay=0, root=tmp_path, out=lines.append)
     text = "\n".join(lines)
-    too_wide = [x for x in text.split("\n") if len(re.sub(r"\x1b\[[0-9;]*m", "", x)) > cols]
+    # The kept-state command is meant to be copied whole, so it may run long.
+    too_wide = [
+        x
+        for x in text.split("\n")
+        if len(re.sub(r"\x1b\[[0-9;]*m", "", x)) > cols and "DRIFT_MONITOR_STATE=" not in x
+    ]
     assert too_wide == []
     assert "╭" in text and "first flag at t+90s" in text
+    assert "drift-monitor interventions" in lines[-1]
 
 
 # -- CLI -------------------------------------------------------------------------
@@ -349,3 +355,31 @@ def test_check_reports_failures_without_side_effects(cfg, writer_factory, tmp_pa
     assert cli.main(["--config", str(conf), "check"]) == 1
     assert "judge failed" in capsys.readouterr().out
     assert not (tmp_path / "state" / "interventions.jsonl").exists()
+
+
+def test_demo_footer_says_state_is_discarded(monkeypatch) -> None:
+    monkeypatch.setenv("COLUMNS", "100")
+    lines: list[str] = []
+    run_demo(delay=0, out=lines.append)
+    text = " ".join(lines)
+    assert "discarded" in text and "--keep-state DIR" in text
+    assert "t+180s · nothing changed, no judge calls" in text
+
+
+def test_on_task_fold_keeps_ids_when_labels_collide() -> None:
+    from agent_drift_monitor.dashboard import Style, render_judgements
+    from agent_drift_monitor.engine import Judgement
+    from agent_drift_monitor.models import Agent, Evaluation, Verdict
+
+    def j(sid: str, cwd: str) -> Judgement:
+        a = Agent(sid, Path("x"), cwd=cwd, goal_prompt="g")
+        return Judgement(a, Evaluation(Verdict.ON_TASK, 0.9, "fine"))
+
+    lines = render_judgements(
+        [j("aaaaaaaa1", "/w/app"), j("bbbbbbbb2", "/w/app"), j("cccccccc3", "/w/web")],
+        Style(False),
+        width=100,
+    )
+    fold = " ".join(lines)
+    assert "app:aaaaaaaa" in fold and "app:bbbbbbbb" in fold
+    assert "web" in fold and "web:cccccccc" not in fold

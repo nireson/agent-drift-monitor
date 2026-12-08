@@ -141,6 +141,9 @@ def cmd_agents(cfg: Config, args: argparse.Namespace) -> int:
         if args.verbose:
             for line in wrap("goal", goal, width, max_lines=6):
                 print(line)
+            if a.followups:
+                for line in wrap("latest", a.followups[-1], width, max_lines=3):
+                    print(line)
             if a.parent_id:
                 print(f"       {'parent':<7}{sanitize(a.parent_id[:8])}")
         else:
@@ -203,6 +206,7 @@ def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
         notify=args.notify,
         judge_model=model,
         scenario_name=args.scenario,
+        root=args.keep_state.resolve() if args.keep_state else None,
     )
     if isinstance(judge, RecordingJudge):
         n = judge.save(args.record)
@@ -481,7 +485,19 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="save a live judge's verdicts to FILE for --judge replay --replay-file FILE",
     )
-    demo.add_argument("--replay-file", type=Path, metavar="FILE", help=argparse.SUPPRESS)
+    demo.add_argument(
+        "--replay-file",
+        type=Path,
+        metavar="FILE",
+        help="with --judge replay: use FILE (made by --record) instead of the bundled run",
+    )
+    demo.add_argument(
+        "--keep-state",
+        type=Path,
+        metavar="DIR",
+        help="write the demo's transcripts, status and nudges under DIR and keep them, "
+        "so `drift-monitor interventions` can read them afterwards",
+    )
     demo.add_argument(
         "--model",
         help=f"judge model (default: judge_model from config; {DEFAULT_LOCAL_MODEL} for ollama)",
@@ -489,9 +505,7 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--delay", type=_seconds, default=0.6, help="seconds between ticks")
     demo.add_argument("--fast", action="store_true", help="no pauses between ticks")
     demo.add_argument("--notify", action="store_true", help="show desktop notifications")
-    check = add(
-        "check", cmd_check, "judge the most recent agents once and print verdicts (no nudges)"
-    )
+    check = add("check", cmd_check, "judge the newest agents once; sends nothing")
     check.add_argument(
         "-n", "--limit", type=_positive, default=5, help="how many agents to judge (default 5)"
     )

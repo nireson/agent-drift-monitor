@@ -171,12 +171,14 @@ def fmt_age(seconds: float) -> str:
         return f"{s}s"
     if s < 3600:
         return f"{s // 60}m"
-    return f"{s // 3600}h{(s % 3600) // 60:02d}m"
+    if s < 2 * 86400:
+        return f"{s // 3600}h{(s % 3600) // 60:02d}m"
+    return f"{s // 86400}d"
 
 
 def rule(title: str, style: Style, width: int) -> str:
     """``── title ─────`` at a fixed width, dimmed."""
-    return style.dim(f"── {title} ".ljust(width, "─"))
+    return style.dim(f"── {title} ".ljust(width - 1, "─"))
 
 
 def evidence(agent: Any, verdict: str = "", n: int = 2) -> str:
@@ -185,10 +187,12 @@ def evidence(agent: Any, verdict: str = "", n: int = 2) -> str:
     Identical consecutive calls are collapsed to ``call ×N``.
     """
     if verdict == "looping":
-        from .signals import repeated_failure
+        from .signals import loop_evidence, repeated_failure
 
         if rep := repeated_failure(agent.recent):
             return f"{rep[0]}  ×{rep[1]}, failed each time"
+        if (found := loop_evidence(agent.recent)) and "failed" in found:
+            return found + ", with different flags"
     runs: list[list[Any]] = []
     for e in agent.recent:
         if e.kind != "tool_use":
@@ -256,8 +260,7 @@ def render_judgements(
                 out.append(f"   {style.verdict(v, 11)} {name}")
                 out.extend(wrap("why", ev.reasoning, width))
             else:
-                # Drop the session id; keep "project › role" together when wrapping.
-                quiet.append(name.rsplit(":", 1)[0].replace(" › ", "\u00a0›\u00a0"))
+                quiet.append(name)
             continue
         conf = style.dim(f"{ev.confidence:.2f}")
         seen = evidence(r.agent, v) if show_evidence else ""
@@ -294,6 +297,13 @@ def render_judgements(
         else:
             out.append(style.dim("       (nudge held back: this agent was nudged recently)"))
     if quiet:
+        # Drop the session id unless two folded agents would then look the same;
+        # keep "project › role" together when wrapping.
+        short = [q.rsplit(":", 1)[0] for q in quiet]
+        quiet = [
+            (q if short.count(s) > 1 else s).replace(" › ", "\u00a0›\u00a0")
+            for q, s in zip(quiet, short, strict=True)
+        ]
         names = textwrap.wrap(", ".join(quiet), width=max(30, width - 15), break_on_hyphens=False)
         out.append(f"   {style.verdict('on_task', 11)} {style.dim(names[0])}")
         out.extend(" " * 15 + style.dim(x) for x in names[1:])
@@ -323,6 +333,7 @@ def render_status(
     color: bool = False,
     now: float | None = None,
     width: int | None = None,
+    show_age: bool = True,
 ) -> str:
     style = Style(color)
     width = width or term_width()
@@ -336,8 +347,9 @@ def render_status(
     summary = ", ".join(f"{v} {k}" for k, v in sorted(counts.items())) or "no agents"
     out = [
         style.bold("drift-monitor") + f"  {plural(len(agents), 'agent')} ({summary})",
-        style.dim(f"snapshot {age} ago"),
     ]
+    if show_age:
+        out.append(style.dim(f"snapshot {age} ago"))
     stats = snap.get("judge_stats") or {}
     if stats:
         line = (
@@ -355,6 +367,10 @@ def render_status(
     if snap.get("unreadable_transcripts"):
         n = snap["unreadable_transcripts"]
         out.append(style.dim(f"{plural(n, 'unreadable transcript')} hidden"))
+    if agents:
+        shown = {_display_status(a) for a in agents}
+        legend = "  ".join(f"{g} {s}" for s, g in STATUS_GLYPH.items() if s in shown)
+        out.append(style.dim(legend))
     out.append("")
     if not agents:
         out.append("   (no agents being tracked)")
@@ -373,6 +389,13 @@ def render_status(
             out.extend(wrap("goal", a["goal"], width, max_lines=6))
         else:
             out.append(f"       {'goal':<7}{shorten(a['goal'], text_w)}")
+        if a.get("latest"):
+            # A later instruction can change the job; show it next to the goal
+            # so an "on task" verdict that follows it doesn't look wrong.
+            if verbose:
+                out.extend(wrap("latest", a["latest"], width, max_lines=3))
+            else:
+                out.append(f"       {'latest':<7}{shorten(a['latest'], text_w)}")
         if ev and ev["verdict"] not in ("on_task", "done"):
             if verbose and ev.get("reasoning"):
                 out.extend(wrap("why", ev["reasoning"], width))

@@ -24,6 +24,7 @@ exact matches, false alarms and missed flags.
 
 from __future__ import annotations
 
+import shlex
 import tempfile
 import textwrap
 import time
@@ -385,7 +386,7 @@ def run_demo(
         tmp = tempfile.TemporaryDirectory(prefix="drift-demo-")
         root = Path(tmp.name)
     try:
-        return _run(judge, delay, root, notify, out, judge_model, scenario_name)
+        return _run(judge, delay, root, notify, out, judge_model, scenario_name, tmp is None)
     finally:
         if tmp is not None:
             tmp.cleanup()
@@ -399,6 +400,7 @@ def _run(
     out: Callable[[str], None],
     judge_model: str | None,
     scenario_name: str = "main",
+    kept: bool = False,
 ) -> Engine:
     cfg = demo_config(root)
     if judge_model:
@@ -440,10 +442,15 @@ def _run(
                     s.writer.step(action, clock.now)
         engine.monitor.poll()
         results = engine.judge_pass()
-        if results:  # a tick with nothing new to judge prints nothing
-            out(rule(f"t+{int(tick * TICK_SECONDS):>3}s", style, width))
+        stamp = f"t+{int(tick * TICK_SECONDS):>3}s"
+        if results:
+            out(rule(stamp, style, width))
             for line in render_judgements(results, style, width):
                 out(line)
+        elif first_flag is not None or score.total or engine.stats.calls:
+            # Once judging has started, say so when a tick costs nothing:
+            # no transcript changed, so no judge call was made.
+            out(rule(f"{stamp} · nothing changed, no judge calls", style, width))
         for r in results:
             name = r.agent.label.rsplit(":", 1)[0]
             if r.acted:
@@ -459,31 +466,40 @@ def _run(
             # Every call so far failed (wrong model, server down): more ticks
             # would only print the same error again.
             out(style.red("\nEvery judge call failed, so the demo stopped here."))
-            out(f"Check the judge with: drift-monitor doctor   ({engine.stats.last_error})")
+            if judge.name == "replay":
+                # doctor knows nothing about recordings; the error already says
+                # how to re-record.
+                out(str(engine.stats.last_error))
+            else:
+                out(f"Check the judge with: drift-monitor doctor   ({engine.stats.last_error})")
             return engine
         if delay:
             time.sleep(delay)
 
     engine.write_status()
     snap = engine.snapshot()
-    out("\n" + rule("FINAL DASHBOARD  (drift-monitor status)", style, width))
-    out(render_status(snap, color=style.color, now=clock.now, width=width))
+    out("\n" + rule("final dashboard · what `drift-monitor status` shows", style, width))
+    out(render_status(snap, color=style.color, now=clock.now, width=width, show_age=False))
     rows = read_interventions(cfg.interventions_file)
     summary = _summary(
         engine, judge, first_flag, flagged, recovered, len(rows), style, score, width
     )
     out("\n" + "\n".join(summary))
+    scripted = " (billing-api's recovery is scripted too)" if scenario_name == "main" else ""
+    if kept:
+        where = "State kept; the command below lists this run's nudges."
+    else:
+        where = "This run's state is discarded; keep it with --keep-state DIR."
     footer = (
-        "The agents are synthetic and follow a fixed script"
-        + (", so billing-api's return to the task is scripted" if scenario_name == "main" else "")
-        + "; nudges are recorded, not typed into the agents. "
-        "In real use `drift-monitor watch` prints these verdict lines live, "
-        "`drift-monitor status` shows the dashboard and `drift-monitor interventions` "
-        "lists the nudges."
+        f"Synthetic agents on a fixed script{scripted}; nudges are recorded, not typed in. "
+        + where
+        + " On real agents: `drift-monitor watch`, then `status` and `interventions`."
     )
     out("")
-    for line in textwrap.wrap(footer, width=max(40, width)):
+    for line in textwrap.wrap(footer, width=max(40, width), break_on_hyphens=False):
         out(style.dim(line))
+    if kept:
+        out(f"   DRIFT_MONITOR_STATE={shlex.quote(str(cfg.state_dir))} drift-monitor interventions")
     return engine
 
 
@@ -547,7 +563,7 @@ def _summary(
     width = width or term_width()
     nb = "\u00a0"  # keeps "↗ drifting" together when a fact wraps
     tags = {v: f"{VERDICT_GLYPH[v]}{nb}{v}" for v in set(flagged.values())}
-    kinds = ", ".join(f"{name} {tags[v]}" for name, v in flagged.items())
+    kinds = "   ".join(f"{name}{nb}{tags[v]}" for name, v in flagged.items())
     calls = plural(st.calls, "judge call") + (f" ({st.errors} failed)" if st.errors else "")
     if judge.name != "scripted" and st.calls:
         # The mean of each call's own latency, queueing at the server included.
@@ -556,23 +572,24 @@ def _summary(
         secs = recorded if recorded is not None else st.seconds
         calls += f" · avg {secs / st.calls:.1f}s per call" + (" (recorded)" if recorded else "")
     flagged_n = f"{len(flagged)} flagged"
-    first = (
-        f"first flag at t+{int(first_flag * TICK_SECONDS)}s"
-        if first_flag is not None
-        else "no agent flagged"
-    )
-    facts = [
-        f"{len(engine.monitor.watched_agents())} agents watched · {flagged_n}"
-        + (f": {kinds}" if kinds else ""),
-        first
-        + f" · {plural(nudges, 'nudge')} recorded"
-        + (f" · {len(recovered)} back on task after a flag" if recovered else ""),
-        f"{calls} · ~{st.est_tokens_in:,} input tokens",
-        cost_line(judge, st),
+    first = f"first flag at t+{int(first_flag * TICK_SECONDS)}s" if first_flag is not None else ""
+    after = [first] if first else []
+    after.append(f"{plural(nudges, 'nudge')} recorded")
+    if recovered:
+        after.append(f"{len(recovered)} back on task after a flag")
+    # (text, dimmed): the result lines carry the colour, bookkeeping is dim.
+    facts: list[tuple[str, bool]] = [
+        (f"{len(engine.monitor.watched_agents())} agents watched · {flagged_n}", False)
+    ]
+    if kinds:
+        facts.append((kinds, False))
+    facts += [
+        (" · ".join(after), False),
+        (f"{calls} · ~{st.est_tokens_in:,} input tokens", True),
+        (cost_line(judge, st), True),
     ]
     if score and score.total:
-        facts.append(score.line())
-    quiet = {2, 3}  # bookkeeping lines are dimmed; the result lines carry the color
+        facts.append((score.line(), False))
     failed = f"({st.errors} failed)"
 
     def paint(text: str, dim: bool) -> str:
@@ -580,7 +597,8 @@ def _summary(
             text = style.dim(text)
         else:
             text = text.replace(flagged_n, style.bold(flagged_n), 1)
-            text = text.replace(first, style.bold(first), 1)
+            if first:
+                text = text.replace(first, style.bold(first), 1)
             for v, tag in tags.items():
                 text = text.replace(tag, style.verdict(v))
         if st.errors:
@@ -588,12 +606,12 @@ def _summary(
         return text.replace(nb, " ")
 
     if width < 50:  # too narrow for a box: plain lines
-        return [style.bold("summary")] + [paint(f, i in quiet) for i, f in enumerate(facts)]
-    inner = min(max(len(f) for f in facts), width - 4)
+        return [style.bold("summary")] + [paint(f, dim) for f, dim in facts]
+    inner = min(max(len(f) for f, _ in facts), width - 4)
     rows: list[tuple[str, bool]] = []
-    for i, fact in enumerate(facts):
+    for fact, dim in facts:
         for r in textwrap.wrap(fact, width=inner, subsequent_indent="  ", break_on_hyphens=False):
-            rows.append((r, i in quiet))
+            rows.append((r, dim))
     inner = max(len(r) for r, _ in rows)
     bar = style.dim("│")
     box = [style.dim("╭" + "─" * (inner + 2) + "╮")]
