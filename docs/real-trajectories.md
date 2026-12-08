@@ -51,7 +51,8 @@ first flag:
 Source: [`evals/real/run-1-heldout-qwen3.5-9b.txt`](../evals/real/run-1-heldout-qwen3.5-9b.txt),
 the unedited log of the first live run (85 judge calls, 0 failed, 4.4
 minutes, about 141k input tokens). Its recorded verdicts are in
-`replay-run-1-heldout-qwen3.5-9b.json`. The labels were committed in
+`replay-run-1-heldout-qwen3.5-9b.json`; they answer the prompts the readers
+built before the fixes below, so today's code cannot replay them. The labels were committed in
 `9625b92` and the run in `56e66a9`, which is the next commit. Nothing changed
 in between.
 
