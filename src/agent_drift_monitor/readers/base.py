@@ -128,6 +128,8 @@ _ERROR_TEXT = re.compile(
     r"|^\s*ERROR\b"
     r"|^E\s+\w*Error"
     r"|Your proposed edit has introduced new syntax error"
+    r"|No replacement was performed"
+    r"|was cancelled because it took more than \d+ seconds"
     r"|=+ .*\b\d+ failed\b",
     re.MULTILINE,
 )

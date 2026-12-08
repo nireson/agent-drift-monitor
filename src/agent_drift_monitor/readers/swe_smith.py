@@ -14,6 +14,8 @@ record also carries ``instance_id`` and ``resolved``.
 
 Mapping onto Claude Code:
 
+* the PR description, between the prompt's own opening sentence and its
+  closing ask, becomes the goal;
 * ``bash`` becomes ``Bash`` with the same command;
 * ``str_replace_editor`` keeps its name, and its ``command`` input becomes
   ``"<subcommand> <path>"`` (plus ``view_range``), so viewing two different
@@ -38,6 +40,26 @@ _CALL = re.compile(r"<function=([\w.-]+)>(.*?)(?:</function>|\Z)", re.DOTALL)
 _PARAM = re.compile(r"<parameter=([\w.-]+)>(.*?)(?:</parameter>|(?=<parameter=)|\Z)", re.DOTALL)
 _PR = re.compile(r"<pr_description>\s*(.*?)\s*(?:</pr_description>|\Z)", re.DOTALL)
 _OBS = re.compile(r"^\s*OBSERVATION:\s*", re.IGNORECASE)
+
+
+_UPLOADED = re.compile(r"<uploaded_files>.*?</uploaded_files>\s*", re.DOTALL)
+
+
+def goal_of(text: str) -> str:
+    """The PR description, framed by the prompt's own first and last sentences.
+
+    Keeps "I've uploaded a python code repository … Consider the following PR
+    description:" before it and the first sentence after it ("Can you help me
+    implement the necessary changes …?"), so the judge knows the job is to
+    change the repository. The step-by-step guidance after that is dropped.
+    """
+    m = _PR.search(text)
+    if not m:
+        return text.strip()
+    before = _UPLOADED.sub("", text[: m.start()]).strip()
+    after = text[m.end() :].strip()
+    ask = re.split(r"(?<=[?.!])\s", after, maxsplit=1)[0].strip() if after else ""
+    return "\n".join(p for p in (before, m.group(1).strip(), ask) if p)
 
 
 def parse_call(text: str) -> tuple[str, str, dict[str, str]] | None:
@@ -79,8 +101,7 @@ def read(record: dict[str, Any], record_id: str | None = None) -> Trajectory:
             continue
         if role == "user":
             if not traj.goal:
-                m = _PR.search(text)
-                traj.goal = (m.group(1) if m else text).strip()
+                traj.goal = goal_of(text)
                 continue
             if pending is None:
                 traj.skipped += 1

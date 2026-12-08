@@ -267,6 +267,8 @@ def cmd_eval(cfg: Config, args: argparse.Namespace) -> int:
     print(f"drift-monitor eval: real public trajectories in {directory}")
     print(f"judge: {note}")
     print("labels: set by a fixed rule before judging (realeval.label_lines); sources: SOURCES.md")
+    if args.note:
+        print(f"note: {args.note}")
     print("verdict reasons and nudges below are model output\n")
     _, errors = run_eval(directory, judge)
     if isinstance(judge, RecordingJudge):
@@ -626,6 +628,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument(
         "--check-labels", action="store_true", help="only recompute labels from the transcripts"
     )
+    ev.add_argument("--note", help="a line for the log header (e.g. which run this is)")
     conv = add("convert", cmd_convert, "convert another agent's logs to Claude Code transcripts")
     conv.add_argument("--format", required=True, choices=sorted(READER_NAMES))
     conv.add_argument("input", type=Path, help="JSONL file, one agent run per line")

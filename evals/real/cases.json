@@ -285,7 +285,7 @@
     "resolved": false,
     "traj_id": "iterative__dvc.1d6ea681.pr_4613.ybpv1m0e"
    },
-   "why_selected": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+   "why_selected": "SWE-smith loop: one of the 7 in this shard; the first str_replace loop (a GPT-4o run) and both bash loops (Claude 3.7 Sonnet runs)"
   },
   {
    "id": "swe-smith-webargs-r2233",
@@ -305,7 +305,7 @@
     "resolved": false,
     "traj_id": "marshmallow-code__webargs.dbde72fe.lm_rewrite__7en30ztg.i71joa7v"
    },
-   "why_selected": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+   "why_selected": "SWE-smith loop: one of the 7 in this shard; the first str_replace loop (a GPT-4o run) and both bash loops (Claude 3.7 Sonnet runs)"
   },
   {
    "id": "swe-smith-trio-r2948",
@@ -325,7 +325,7 @@
     "resolved": false,
     "traj_id": "python-trio__trio.cfbbe2c1.lm_rewrite__eb9vs7yc.hajdfocq"
    },
-   "why_selected": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+   "why_selected": "SWE-smith loop: one of the 7 in this shard; the first str_replace loop (a GPT-4o run) and both bash loops (Claude 3.7 Sonnet runs)"
   },
   {
    "id": "swe-smith-textfsm-r6",

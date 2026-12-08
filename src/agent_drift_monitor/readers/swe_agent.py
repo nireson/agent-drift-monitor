@@ -9,7 +9,9 @@ the final patch passed the issue's tests) and ``exit_status``.
 
 Mapping onto Claude Code:
 
-* the issue text (between ``ISSUE:`` and ``INSTRUCTIONS:``) becomes the goal;
+* the issue text (between ``ISSUE:`` and ``INSTRUCTIONS:``), after the
+  template's opening sentence ("We're currently solving the following issue
+  within our repository…"), becomes the goal;
 * each command becomes a ``Bash`` call (SWE-agent's ``open``, ``edit`` and
   ``search_dir`` are shell functions in its bash session);
 * the observation becomes the result, minus SWE-agent's ``(Open file: …)``
@@ -56,8 +58,18 @@ def _observation(text: str) -> tuple[str, str]:
 
 
 def goal_of(text: str) -> str:
+    """The issue, with the sentence that says it is the agent's job to solve it.
+
+    The template's long INSTRUCTIONS section is dropped. The framing sentence
+    is kept: without it the issue reads like a user's complaint, and a judge
+    took editing the project's own source for drift (see
+    docs/real-trajectories.md).
+    """
     m = _ISSUE.search(text)
-    return (m.group(1) if m else text).strip()
+    if not m:
+        return text.strip()
+    frame = text[: m.start()].strip()
+    return f"{frame}\n{m.group(1).strip()}" if frame else m.group(1).strip()
 
 
 def read(record: dict[str, Any], record_id: str | None = None) -> Trajectory:

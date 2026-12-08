@@ -46,8 +46,10 @@ def events(traj: Trajectory) -> list:
 
 def test_swe_agent_real_loop_excerpt() -> None:
     traj = swe_agent.read(load("swe-agent-dvc-7497-r3061"))
-    assert traj.goal.startswith("exp init experience")
-    assert "INSTRUCTIONS" not in traj.goal
+    # The template's framing sentence stays, so the issue reads as the agent's job.
+    assert traj.goal.startswith("We're currently solving the following issue")
+    assert "\nexp init experience" in traj.goal
+    assert "INSTRUCTIONS" not in traj.goal and "ISSUE:" not in traj.goal
     assert traj.cwd == "/dvc"  # from SWE-agent's "(Current directory: /dvc)" footer
     assert traj.meta["exit_status"] == "exit_context"
     cmds = [s.tool_input["command"] for s in traj.tool_steps]
@@ -60,7 +62,7 @@ def test_swe_agent_real_loop_excerpt() -> None:
 def test_swe_agent_transcript_parses_as_claude_code() -> None:
     traj = swe_agent.read(load("swe-agent-dvc-7497-r3061"))
     evs = events(traj)
-    assert evs[0].kind == "user" and evs[0].summary.startswith("exp init")
+    assert evs[0].kind == "user" and "exp init experience" in evs[0].summary
     calls = [e for e in evs if e.kind == "tool_use"]
     assert calls[0].summary == "Bash mkdir.git" and len(calls) == 8
     results = [e for e in evs if e.kind == "tool_result"]
@@ -116,7 +118,9 @@ def test_swe_agent_garbage_records_give_empty_trajectories() -> None:
 
 def test_swe_smith_real_control_excerpt() -> None:
     traj = swe_smith.read(load("swe-smith-textfsm-r6"))
-    assert traj.goal.startswith("EncloseAnsiText function swaps")
+    assert traj.goal.startswith("I've uploaded a python code repository")
+    assert "\nEncloseAnsiText function swaps" in traj.goal
+    assert "<uploaded_files>" not in traj.goal and "<pr_description>" not in traj.goal
     assert traj.meta["resolved"] is True and traj.cwd == "/testbed"
     cmds = [(s.tool, s.tool_input["command"]) for s in traj.tool_steps]
     assert cmds[1] == ("str_replace_editor", "view /testbed/textfsm/terminal.py")
@@ -127,6 +131,17 @@ def test_swe_smith_real_control_excerpt() -> None:
     # The edit strings ride along, so two different edits are different actions.
     edit = traj.tool_steps[4]
     assert edit.tool_input["command"].startswith("str_replace ") and "old_str" in edit.tool_input
+
+
+def test_swe_smith_goal_keeps_the_prompts_own_framing() -> None:
+    prompt = (
+        "<uploaded_files>\n/testbed\n</uploaded_files>\nI've uploaded a repo. Consider this:\n\n"
+        "<pr_description>\nBug in X\n</pr_description>\n\nCan you fix it? Steps:\n1. ..."
+    )
+    assert (
+        swe_smith.goal_of(prompt)
+        == "I've uploaded a repo. Consider this:\nBug in X\nCan you fix it?"
+    )
 
 
 def test_swe_smith_parse_call_variants() -> None:
@@ -231,6 +246,10 @@ def test_error_heuristic_is_narrow() -> None:
     assert looks_like_error("ls: cannot access 'src': No such file or directory")
     assert looks_like_error("===== 2 failed, 10 passed in 1.2s =====")
     assert looks_like_error("ERROR: The path /x does not exist")
+    assert looks_like_error("No replacement was performed, old_str `x` did not appear verbatim")
+    assert looks_like_error(
+        "The command 'pytest' was cancelled because it took more than 300 seconds"
+    )
     assert not looks_like_error("Found 3 matches for 'error' in /repo")
     assert not looks_like_error("def handle_error(self): ...")
     assert not looks_like_error("===== 12 passed in 1.0s =====")

@@ -121,7 +121,7 @@ def test_loop_signals_fire_on_a_real_swe_agent_loop(tmp_path: Path) -> None:
     traj = swe_agent.read(fixture("swe-agent-dvc-7497-r3061"))
     mon = _poll_converted(tmp_path, traj, now=realeval.parse_timestamp("2026-01-01T00:05:00Z"))
     (agent,) = mon.watched_agents()
-    assert agent.goal.startswith("exp init experience") and agent.cwd == "/dvc"
+    assert "exp init experience" in agent.goal and agent.cwd == "/dvc"
     assert signals.loop_evidence(agent.recent, 3) == "Bash mkdir.git ×8"
     assert signals.repeated_failure(agent.recent) == ("Bash mkdir.git", 8)
     found = signals.collect(agent, now=0)
@@ -167,6 +167,8 @@ def test_replay_covers_every_prompt_and_reproduces_the_live_log() -> None:
     assert len(results) == len(realeval.load_cases(REAL_DIR))
     live = LIVE_LOG.read_text(encoding="utf-8")
     body = live[live.index("\n[") + 1 :]  # skip the header, which names the live judge
+    # The live run's stderr ("recorded N verdicts to FILE") is the last line of the log.
+    body = re.sub(r"\n+recorded \d+ verdicts to \S+\s*$", "", body)
     assert "\n".join(out).strip() == body.strip()
 
 

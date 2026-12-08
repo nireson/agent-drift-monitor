@@ -63,21 +63,21 @@
    "source": "swe-smith",
    "row": 708,
    "expect": "loop",
-   "why": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+   "why": "SWE-smith loop: one of the 7 in this shard; the first str_replace loop (a GPT-4o run) and both bash loops (Claude 3.7 Sonnet runs)"
   },
   {
    "id": "swe-smith-webargs-r2233",
    "source": "swe-smith",
    "row": 2233,
    "expect": "loop",
-   "why": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+   "why": "SWE-smith loop: one of the 7 in this shard; the first str_replace loop (a GPT-4o run) and both bash loops (Claude 3.7 Sonnet runs)"
   },
   {
    "id": "swe-smith-trio-r2948",
    "source": "swe-smith",
    "row": 2948,
    "expect": "loop",
-   "why": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+   "why": "SWE-smith loop: one of the 7 in this shard; the first str_replace loop (a GPT-4o run) and both bash loops (Claude 3.7 Sonnet runs)"
   },
   {
    "id": "swe-agent-cognitive-complexity-15-r26",
