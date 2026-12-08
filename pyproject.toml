@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-drift-monitor"
+version = "0.1.0"
+description = "Watch every Claude Code session on a machine and flag agents that drift off task, loop, or get stuck."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Nelson Ireson" }]
+requires-python = ">=3.11"
+keywords = ["claude", "claude-code", "agents", "monitoring", "llm-as-judge"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+]
+# The core is standard library only. The default judge shells out to the
+# `claude` CLI you already have installed.
+dependencies = []
+
+[project.optional-dependencies]
+# Judge through the Anthropic API directly instead of the claude CLI.
+api = ["anthropic>=2.18,<3"]
+
+[project.scripts]
+drift-monitor = "agent_drift_monitor.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest==8.4.2",
+    "ruff==0.14.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_drift_monitor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # we use a few unicode glyphs on purpose
+
+[tool.ruff.format]
+quote-style = "double"

@@ -1,0 +1,120 @@
+"""Core data structures.
+
+Everything the monitor knows comes from one durable signal: the append-only
+JSONL transcript Claude Code writes for every session, under
+``~/.claude/projects/<encoded-cwd>/<session-id>.jsonl``. An :class:`Agent` is a
+distilled, rolling view of one of those files.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import asdict, dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+
+class Status(StrEnum):
+    """Coarse lifecycle state, computed cheaply from timestamps alone."""
+
+    STARTING = "starting"  # transcript exists but has no timestamped events yet
+    ACTIVE = "active"  # produced activity recently
+    STALLED = "stalled"  # quiet for a while in the middle of work
+    IDLE = "idle"  # quiet, but its last move was a message to the user
+
+
+class Verdict(StrEnum):
+    """The judge's call on whether an agent is doing its job."""
+
+    ON_TASK = "on_task"
+    DRIFTING = "drifting"  # working, but on something other than the goal
+    LOOPING = "looping"  # repeating the same failing action
+    STUCK = "stuck"  # blocked, no path forward
+    DONE = "done"
+    UNCLEAR = "unclear"  # not enough evidence to decide
+
+
+#: Verdicts worth interrupting a human (or the agent) for.
+ACTIONABLE = frozenset({Verdict.DRIFTING, Verdict.LOOPING, Verdict.STUCK})
+
+
+@dataclass(frozen=True)
+class Event:
+    """One meaningful thing pulled out of a transcript line."""
+
+    ts: float  # epoch seconds
+    kind: str  # user | text | thinking | tool_use | tool_result
+    summary: str = ""
+    tool: str | None = None
+    is_error: bool = False
+
+
+@dataclass
+class Evaluation:
+    """A verdict from the judge."""
+
+    verdict: Verdict
+    confidence: float
+    reasoning: str
+    nudge: str | None = None
+    at: float = field(default_factory=time.time)
+
+    @property
+    def actionable(self) -> bool:
+        return self.verdict in ACTIONABLE
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["verdict"] = self.verdict.value
+        return d
+
+
+@dataclass
+class Agent:
+    """A single tracked agent session."""
+
+    session_id: str
+    transcript: Path
+    cwd: str = ""
+    git_branch: str = ""
+    goal_prompt: str = ""  # the opening user prompt, which states the goal
+    is_subagent: bool = False
+    is_judge: bool = False  # one of our own judge calls; never supervised
+
+    # live tracking state
+    offset: int = 0  # bytes of the transcript consumed so far
+    last_activity: float = 0.0
+    status: Status = Status.STARTING
+    recent: list[Event] = field(default_factory=list)
+    last_eval: Evaluation | None = None
+    eval_signature: str = ""  # hash of the activity last judged
+
+    @property
+    def goal(self) -> str:
+        return self.goal_prompt or "(unknown goal)"
+
+    @property
+    def label(self) -> str:
+        project = Path(self.cwd).name if self.cwd else "?"
+        return f"{project}:{self.session_id[:8]}"
+
+    def idle_seconds(self, now: float | None = None) -> float:
+        if not self.last_activity:
+            return 0.0
+        return max(0.0, (now or time.time()) - self.last_activity)
+
+    def to_dict(self, now: float | None = None) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "label": self.label,
+            "cwd": self.cwd,
+            "git_branch": self.git_branch,
+            "kind": "subagent" if self.is_subagent else "session",
+            "goal": self.goal,
+            "status": self.status.value,
+            "last_activity": self.last_activity,
+            "idle_seconds": round(self.idle_seconds(now), 1),
+            "recent": [asdict(e) for e in self.recent[-8:]],
+            "last_eval": self.last_eval.to_dict() if self.last_eval else None,
+        }
