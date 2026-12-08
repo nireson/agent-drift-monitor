@@ -1,10 +1,12 @@
 """Render `drift-monitor demo` into docs/demo.gif and docs/demo.png.
 
-Runs the offline scripted demo (synthetic agents only, never your real
-transcripts), converts its ANSI output to HTML, screenshots it with headless
-Chrome, and stitches the frames into a GIF with ffmpeg.
+Runs the offline demo (synthetic agents only, never your real transcripts)
+with the default replay judge, so the verdicts shown are a recorded qwen3.5:9b
+run's own. Converts the ANSI output to HTML, screenshots it with headless
+Chrome, and stitches the frames into a GIF with ffmpeg. Also writes
+docs/demo-flag.png, a narrow still of the first flags for phone screens.
 
-    uv run python scripts/render_demo.py            # writes docs/demo.gif + docs/demo.png
+    uv run python scripts/render_demo.py   # docs/demo.gif, demo.png, demo-flag.png
     CHROME=/path/to/chrome uv run python scripts/render_demo.py
 
 Needs Google Chrome or Chromium and ffmpeg on the machine. Nothing here is
@@ -63,11 +65,15 @@ def find_chrome() -> str:
     sys.exit("Chrome/Chromium not found; set CHROME=/path/to/chrome")
 
 
-def run_demo() -> list[str]:
-    env = {**os.environ, "FORCE_COLOR": "1", "COLUMNS": str(COLS)}
+NARROW_COLS = 64
+NARROW_PX = 600
+
+
+def run_demo(cols: int = COLS) -> list[str]:
+    env = {**os.environ, "FORCE_COLOR": "1", "COLUMNS": str(cols)}
     env.pop("NO_COLOR", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "agent_drift_monitor", "demo", "--fast"],
+        [sys.executable, "-m", "agent_drift_monitor", "demo", "--fast", "--judge", "replay"],
         capture_output=True,
         text=True,
         env=env,
@@ -123,7 +129,9 @@ def swatch_page() -> str:
 height:100vh">{blocks}</div></body></html>"""
 
 
-def shoot(chrome: str, html_text: str, out: Path, rows: int, tmp: Path) -> None:
+def shoot(
+    chrome: str, html_text: str, out: Path, rows: int, tmp: Path, width: int = WIDTH_PX
+) -> None:
     src = tmp / (out.stem + ".html")
     src.write_text(html_text, encoding="utf-8")
     height = rows * LINE_PX + 2 * PAD
@@ -135,7 +143,7 @@ def shoot(chrome: str, html_text: str, out: Path, rows: int, tmp: Path) -> None:
             "--hide-scrollbars",
             f"--force-device-scale-factor={SCALE}",
             f"--screenshot={out}",
-            f"--window-size={WIDTH_PX},{height}",
+            f"--window-size={width},{height}",
             src.as_uri(),
         ],
         capture_output=True,
@@ -143,24 +151,53 @@ def shoot(chrome: str, html_text: str, out: Path, rows: int, tmp: Path) -> None:
     )
 
 
+FLAG_GLYPHS = ("↗", "↻", "✗")
+
+
 def frames(lines: list[str]) -> list[tuple[list[str], float]]:
-    """(viewport lines, seconds) pairs: one frame per tick, then scroll the ending."""
+    """(viewport lines, seconds) pairs: one frame per tick, then the closing dashboard.
+
+    The GIF opens on the first tick that has a flag in it, not on a screen of
+    "on task" lines: that first frame is also the still GitHub shows when
+    autoplay is paused (reduced motion) or before the GIF loads. Each frame is
+    held long enough to read what it added.
+    """
     plain = [ANSI.sub("", x) for x in lines]
     tick_starts = [i for i, x in enumerate(plain) if x.startswith("── t+")]
     final = next(i for i, x in enumerate(plain) if x.startswith("── FINAL"))
+    ends = [*tick_starts[1:], final]
     out: list[tuple[list[str], float]] = []
-    # Open on the t+60 view rather than t+30 alone: the first frame (also the
-    # still GitHub shows before playback) then has more than one line in it,
-    # and the first flag arrives about a second in.
-    ends = [*tick_starts[2:], final]
-    for end in ends:
-        shown = lines[:end]
-        hold = 2.2 if any("↗" in x or "↻" in x or "✗" in x for x in plain[end - 12 : end]) else 1.0
-        out.append((shown[-ROWS:], hold))
-    for end in range(final + 14, len(lines), 14):
-        out.append((lines[:end][-ROWS:], 1.6))
-    out.append((lines[-ROWS:], 6.0))
+    prev_end = 0
+    for start, end in zip(tick_starts, ends, strict=True):
+        new = plain[start:end]
+        flagged = any(g in x for x in new for g in FLAG_GLYPHS)
+        if not out and not flagged:
+            continue  # nothing worth opening on yet
+        hold = min(4.0, 1.0 + 0.25 * len(new)) if flagged else 1.2
+        if not out:
+            hold = max(hold, 4.0)  # the opening frame carries the point
+        # Show the header with the first frame when it fits.
+        view = lines[:end] if end <= ROWS else lines[max(prev_end, end - ROWS) : end]
+        out.append((view[-ROWS:], hold))
+        prev_end = end
+    # The close: the dashboard and the summary box, starting on the section rule.
+    out.append((lines[final : final + ROWS], 7.0))
     return out
+
+
+def flag_still(chrome: str, tmp: Path) -> None:
+    """docs/demo-flag.png: the header and the first flagged tick, at phone width."""
+    lines = run_demo(NARROW_COLS)
+    plain = [ANSI.sub("", x) for x in lines]
+    ticks = [i for i, x in enumerate(plain) if x.startswith("── t+")]
+    final = next(i for i, x in enumerate(plain) if x.startswith("── FINAL"))
+    start, end = next(
+        (a, b)
+        for a, b in zip(ticks, [*ticks[1:], final], strict=True)
+        if any(g in x for x in plain[a:b] for g in FLAG_GLYPHS)
+    )
+    view = [*lines[:2], "", *lines[start:end]]
+    shoot(chrome, page(view, len(view)), DOCS / "demo-flag.png", len(view), tmp, NARROW_PX)
 
 
 def main() -> None:
@@ -173,6 +210,7 @@ def main() -> None:
         tmp = Path(t)
         # A still of the whole run for the README fallback.
         shoot(chrome, page(lines, len(lines)), DOCS / "demo.png", len(lines), tmp)
+        flag_still(chrome, tmp)
         concat = []
         for n, (view, secs) in enumerate(frames(lines)):
             png = tmp / f"f{n:02d}.png"
@@ -216,7 +254,7 @@ def main() -> None:
             check=True,
         )
     check_colors(DOCS / "demo.gif")
-    for f in ("demo.gif", "demo.png"):
+    for f in ("demo.gif", "demo.png", "demo-flag.png"):
         print(f"wrote docs/{f} ({(DOCS / f).stat().st_size // 1024} KB)")
 
 
