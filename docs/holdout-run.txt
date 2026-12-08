@@ -8,7 +8,8 @@
 # mobile-app      the user redirects it mid-session to a different job
 # etl-jobs        a network read fails twice and works on the third try
 #
-# RUN 1 is the first time the judge saw these agents, with the pass-3 prompt and code.
+# RUN 1 is the first time the judge saw these agents, with the prompt and code as they
+# stood then.
 # Nothing had been tuned on them. It falsely flagged two of the four agents.
 #
 # RUN 2 is after three changes made in response to RUN 1. The judge's system prompt is

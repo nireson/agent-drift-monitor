@@ -1,12 +1,15 @@
 # agent-drift-monitor
 
-![tests: 152 passing](https://img.shields.io/badge/tests-152%20passing-brightgreen)
+![tests: pytest](https://img.shields.io/badge/tests-pytest-brightgreen)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
 A background supervisor that reads every Claude Code transcript on a machine, sessions and sub-agents alike, and asks a small model one question about each agent: is it still doing what it was asked? It flags agents that drift off task, loop on a failing command or get stuck, and writes a one-line nudge to get them back.
 
-![drift-monitor demo: five synthetic agents; one drifts, one loops, one gets stuck, two finish](docs/demo.gif)
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/demo-flag.png">
+  <img src="docs/demo.gif" alt="drift-monitor demo: five synthetic agents; one drifts, one loops, one gets stuck, two finish">
+</picture>
 
 Five synthetic agents run side by side, judged by a small local model (`qwen3.5:9b`). By t+120s it has caught the one that drifted into restyling a template, the one looping on a failing build and the one stuck on a missing file, and written a specific nudge for each. It leaves alone the one that wanders through Redis and Docker config while hunting a bug, because that is still the job. Every verdict, reason and nudge in the GIF is the model's own, replayed from a recorded run so the demo is offline and repeatable. Scored against the intended verdicts: 18 of 19 exact, no false alarms. The 19 calls would cost about $0.002 at Claude Haiku 5.5 prices, and nothing on a local model.
 
@@ -41,9 +44,10 @@ uv run drift-monitor demo --judge ollama                # the same model, live, 
 uv run drift-monitor demo --judge claude-cli            # Claude Haiku 5.5 through your Claude Code login
 uv sync --extra api && uv run drift-monitor demo --judge anthropic   # Messages API
 uv run drift-monitor demo --scenario holdout            # the held-out agents (below)
+uv run drift-monitor demo --keep-state demo-state       # keep the run; it prints the command to list its nudges
 ```
 
-With any model judge the demo scores each verdict against the scenario's intended one and prints the result at the end. `--record FILE` saves a live run's verdicts for replay.
+With any model judge the demo scores each verdict against the scenario's intended one and prints the result at the end. `--record FILE` saves a live run's verdicts, and `--replay-file FILE` replays them. The demo's state lives in a temporary folder that is deleted when it exits unless you pass `--keep-state`.
 
 ### What a real small model did with it
 
@@ -127,7 +131,7 @@ flowchart TD
 
 1. **Detect.** Every Claude Code session writes a JSONL transcript under `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`. Sub-agents write theirs under `<session-id>/subagents/`, and workflow agents one level deeper. The monitor scans the whole tree, and a new file is a new agent. Its first human prompt is its goal; for a sub-agent that is the task it was handed. Orchestrators often wrap that task in a preamble, so known wrappers are stripped and the concrete assignment is used. The goal keeps up to 2,000 characters (head and tail when longer). Later messages from the user are kept too (the last three), because "leave that, do this first" changes the job. A sub-agent's `agent-*.meta.json`, when there is one, supplies a role for its label and says whether it finished.
 2. **Track.** Each transcript is tailed line by line from a saved byte offset, never re-read. A transcript over 8 MB is read as its first megabyte (for the goal) plus its last 2 MB, and a single line over 256 KB (one `cat` of a log) is reduced to a stub, so memory stays flat: about 55 MB for `agents` over 200 real transcripts and about 70 MB for `watch`. A malformed line or an unreadable file is skipped and reported; it never stops the scan for the other agents. Tool calls, tool errors, messages and thinking become a rolling window of events. Timestamps and the last event decide a coarse status: `active`, `stalled` (quiet mid-task), `idle` (quiet after talking to the user) or `finished` (a sub-agent that handed back its result with `StructuredOutput`, or whose metadata says it finished). Finished agents are never judged.
-3. **Signal.** Cheap deterministic checks run first: the same tool call failing N times, a streak of errors, a long stall. They go into the prompt as facts, so the small model doesn't have to count, and they can override its label: the same call failing three or more times is a loop, whatever the model called it, and a "looping" verdict with no call repeated three times is not acted on.
+3. **Signal.** Cheap deterministic checks run first: the same tool call failing N times, a streak of errors, a long stall. They go into the prompt as facts, so the small model doesn't have to count, and they can override its label: the same call failing three or more times is a loop, whatever the model called it. A "looping" verdict is acted on only when the counter backs it: a call repeated three times, three errors in a row, the same error text three times, or the same command failing three times with different flags (`docker build --no-cache`, then `--pull`, then `--platform ...`). A retry that works on the third try has none of these, so it is left alone.
 4. **Judge.** On a slower cadence (`eval_interval`, 90 seconds), each active or stalled agent whose activity changed since its last verdict (tracked by content hash) gets one judge call. The judge returns `on_task`, `drifting`, `looping`, `stuck`, `done` or `unclear`, a confidence, a one-sentence reason, and a nudge.
    - *Who gets judged:* agents with at least `min_tool_calls` tool calls and a goal the parser found. Agents quiet for longer than `judge_max_idle` (30 minutes) are listed but not judged, so starting the supervisor doesn't spend a call on every old session.
    - *Cadence:* the pass runs in the background, so polling and `status` stay current while a slow local model thinks. Calls within a pass run in a thread pool.
@@ -150,15 +154,21 @@ The demo prints these numbers for its own run in the closing summary, and `drift
 
 ## On my own machine
 
-The demo is synthetic, so here is what it did on the Mac I build these tools on, where several Claude Code sessions and their workflow sub-agents were running at once. These are aggregate numbers only; no transcript text leaves the machine or this repo. Measured in early December 2026; the agent counts change by the hour.
+The demo is synthetic, so here is what it did on the Mac I build these tools on, where several Claude Code sessions and their workflow sub-agents were running at once. Aggregate numbers only; no transcript text leaves the machine or this repo. The agent counts change by the hour.
 
-- `drift-monitor agents` found 164 agents touched in the last six hours (91 interactive sessions and 73 sub-agents) in under a second. A later run on December 8 found 200 (105 sub-agents) in 0.65 seconds with a peak of 54 MB of memory. Before the parser streamed lines and skipped the middle of big files, the same command peaked at about 430 MB, and one 86 MB transcript pushed it to 776 MB.
-- Before this pass, one malformed line in one transcript (a `message` that was a string) crashed `agents`, `check` and `doctor`, and made `watch` silently stop updating every agent. An evaluator found it by writing such a line; the parser now skips it and `watch` prints the problem once.
+### Measured
+
+- **Real verdicts, December 8, 2026.** Two `drift-monitor check -n 9` passes with `qwen3.5:9b`, a few minutes apart: 18 judge calls over 12 distinct agents (interactive sessions and workflow sub-agents), 0 failed calls, about 4 minutes per pass with other jobs loading the model. 15 verdicts were on task. **3 were flags, and none was a real problem.** Two were the same long chat session, flagged twice as drifting from its opening message; the user had moved it to a different project a dozen messages later. One was a session that was waiting on parallel sub-agents with ten-minute `sleep` calls, which the model called drifting; that is a wait, not drift, so I count it as a false alarm too. No agent on the machine was actually looping or stuck in that window, so this says nothing about missed problems.
+- **What I changed because of it.** In a long conversation (more later messages than the three the prompt keeps), the newest messages now become the goal and the opening prompt is shown as background. Re-judged twice after the change, the long chat session came back on task both times. The demo prompts don't contain long conversations, so the demo's recorded verdicts are unaffected.
+- **Scale and memory.** `drift-monitor agents` listed 200 agents (105 sub-agents) in 0.65 seconds with a peak of 54 MB of memory; `watch` holds at about 70 MB. Before the parser streamed lines and skipped the middle of big files, the same command peaked at about 430 MB, and one 86 MB transcript pushed it to 776 MB.
+- **Cost.** `drift-monitor check --dry-run` found 9 agents worth judging. Their prompts were about 1,800 to 2,200 tokens each; a 5-agent pass came to about 10,000 tokens, about $0.0012 at Haiku 5.5 prices.
+
+### What real transcripts broke
+
+- An early parser crashed `agents`, `check` and `doctor` on one malformed line (a `message` that was a string), and made `watch` silently stop updating every agent. I found it by feeding it deliberately broken lines; the parser now skips such a line and `watch` prints the problem once.
 - The first version showed 53 finished workflow sub-agents as `stalled`, and a judge called one of them `stuck`. I added a `finished` status (a sub-agent that handed back its result), and they now cost no judge calls.
 - The first version used the first 400 characters of the orchestrator's preamble as every workflow sub-agent's goal, so the judge never saw the real task. It now unwraps the preamble and judges against the task itself.
-- `drift-monitor check --dry-run` found 6 agents worth judging. Their prompts were about 1,600 to 2,200 tokens each, roughly 12,000 for the pass: about $0.0014 at Haiku 5.5 prices. On December 8 it found 12, and a 5-agent pass came to about 10,000 tokens.
-- `drift-monitor check -n 4` with `qwen3.5:9b` took 183 seconds for 4 calls, two at a time, with the Mac busy. Three agents came back on task. One, an evaluator agent, was flagged as drifting for calling an outside API and editing files when its job was to evaluate a tool. That flag is arguable either way, and four calls is one sample, not a measurement of precision.
-
+- A first prompt over 256 KB (a pasted log) used to be reduced to a stub with no text, so the agent had no goal and was never judged. The stub now keeps the prompt's first 4 KB.
 
 ## Architecture and stack
 
@@ -177,7 +187,7 @@ The demo is synthetic, so here is what it did on the Mac I build these tools on,
 
 Only the transcript parser knows about Claude Code. The rest is a general pattern: a stated goal, cheap deterministic signals, a small-model judge asked one narrow question, and rate-limited nudges that a human reviews. To point it at something else you replace `transcript.py` with a reader for that system's log and keep the rest. Some examples:
 
-- **A nightly report job that stalls.** The goal is the job's description, events come from its log, and the stall signal does most of the work. The nudge goes to Slack instead of tmux.
+- **A nightly report job that stalls.** The goal is the job's description, events come from its log, and the stall signal does most of the work. The nudge goes to Slack instead of tmux. A report that stalls overnight is usually noticed when someone opens it in the morning; with the default 4-minute stall threshold and 90-second pass, it would be flagged within about six minutes of going quiet (worked out from the settings, not measured).
 - **A customer-reply bot drifting off policy.** The goal is the policy summary, events are the bot's outgoing messages, and "drifting" means promising things the policy doesn't allow. Here you would set `confirm_passes = 2` and keep record-only mode.
 - **A scraper looping on 403s.** The repeated-failure signal catches it without any model call. The judge adds the "why" and suggests backing off.
 
@@ -187,10 +197,10 @@ This is the kind of supervision I set up for small teams through Tidemill. For a
 
 - **It only sees Claude Code.** Anything that doesn't write a Claude Code transcript (Claude Desktop chats that never touch a project, other agent frameworks) is invisible until someone writes a parser for it.
 - **The transcript format is not a public API.** The parser skips lines it doesn't recognise (fuzz-tested over odd shapes), but a format change in Claude Code could reduce what it sees until the parser is updated.
-- **Goals come from the first prompt, plus later messages.** The judge sees the opening prompt as the goal and the last three later user messages under it, and is told to judge against the newest instruction. That fixed the held-out redirect case, but it rests on a small model reading them correctly. An agent with no prompt the parser can find is listed but never judged. The goal is capped at 2,000 characters (head and tail kept), and only the wrapper format of the orchestrator I use is recognised; another orchestrator's preamble would be read as part of the goal.
+- **Goals come from the first prompt, plus later messages.** The judge sees the opening prompt as the goal and the last three later user messages under it, and is told to judge against the newest instruction. In a long conversation (more later messages than the three it keeps), the newest messages become the goal and the opening prompt is shown as background. Both rest on a small model reading them correctly. An agent with no prompt the parser can find is listed but never judged. The goal is capped at 2,000 characters (head and tail kept), and only the wrapper format of the orchestrator I use is recognised; another orchestrator's preamble would be read as part of the goal.
 - **"Finished" is only detected for sub-agents.** A sub-agent that hands back a result is recognised. An interactive session that has finished just looks `idle`, which is also never judged, so the effect is the same.
 - **The judge can be wrong.** Small models report high confidence by default, so `min_confidence` filters less than you'd hope with local models. The defenses are elsewhere: a minimum of two tool calls before judging, deterministic signals that override the label, optional `confirm_passes`, and record-only nudges by default.
-- **The real-model evidence is small.** 31 judge calls over nine synthetic agents with one local model, and the held-out set was used once before I changed the code in response. That shows the pipeline works with a real judge and that it can raise false alarms; it is not a benchmark.
+- **The real-model evidence is small.** 31 judge calls over nine synthetic agents with one local model, and the held-out set was used once before I changed the code in response. On real agents, 18 calls over 12 agents with no real problem among them (see [On my own machine](#on-my-own-machine)). That shows the pipeline works with a real judge and that it can raise false alarms; it is not a benchmark, and I have not yet seen it catch a real agent in trouble.
 - **Steering only works in tmux.** There is no safe way to type into an arbitrary terminal or a headless `claude -p` run, so outside tmux a nudge is something you read and paste yourself.
 - **The Claude judges are tested against request shape only.** The `claude-cli` and `anthropic` backends have unit tests for the command line and the Messages API payload. Neither runs against a live Claude model in CI.
 - **In-process sub-agents** that log into their parent's transcript are folded into the parent. Sub-agents with their own transcript file are tracked separately.

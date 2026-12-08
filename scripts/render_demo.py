@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 COLS = 100
-ROWS = 34  # terminal viewport for GIF frames
+ROWS = 26  # terminal viewport for GIF frames: the first flagged tick fills it
 LINE_PX = 19
 FONT_PX = 14
 PAD = 18
@@ -164,22 +164,22 @@ def frames(lines: list[str]) -> list[tuple[list[str], float]]:
     """
     plain = [ANSI.sub("", x) for x in lines]
     tick_starts = [i for i, x in enumerate(plain) if x.startswith("── t+")]
-    final = next(i for i, x in enumerate(plain) if x.startswith("── FINAL"))
+    final = next(i for i, x in enumerate(plain) if x.startswith("── final dashboard"))
     ends = [*tick_starts[1:], final]
     out: list[tuple[list[str], float]] = []
-    prev_end = 0
     for start, end in zip(tick_starts, ends, strict=True):
         new = plain[start:end]
         flagged = any(g in x for x in new for g in FLAG_GLYPHS)
         if not out and not flagged:
             continue  # nothing worth opening on yet
-        hold = min(4.0, 1.0 + 0.25 * len(new)) if flagged else 1.2
+        if len(new) == 1:
+            continue  # a quiet tick's one line shows up in the next frame
+        # Long enough to read what the frame added, never a blink.
+        hold = max(2.5, min(4.0, 1.0 + 0.3 * len(new)))
         if not out:
             hold = max(hold, 4.0)  # the opening frame carries the point
-        # Show the header with the first frame when it fits.
-        view = lines[:end] if end <= ROWS else lines[max(prev_end, end - ROWS) : end]
-        out.append((view[-ROWS:], hold))
-        prev_end = end
+        # Scroll like a terminal: each frame is full, earlier flags stay above.
+        out.append((lines[max(0, end - ROWS) : end], hold))
     # The close: the dashboard and the summary box, starting on the section rule.
     out.append((lines[final : final + ROWS], 7.0))
     return out
@@ -190,7 +190,7 @@ def flag_still(chrome: str, tmp: Path) -> None:
     lines = run_demo(NARROW_COLS)
     plain = [ANSI.sub("", x) for x in lines]
     ticks = [i for i, x in enumerate(plain) if x.startswith("── t+")]
-    final = next(i for i, x in enumerate(plain) if x.startswith("── FINAL"))
+    final = next(i for i, x in enumerate(plain) if x.startswith("── final dashboard"))
     start, end = next(
         (a, b)
         for a, b in zip(ticks, [*ticks[1:], final], strict=True)

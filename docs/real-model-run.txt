@@ -1,10 +1,10 @@
-# Real-model run of the demo scenario, captured 2026-12-08 (pass 4).
+# Real-model run of the demo scenario, captured 2026-12-08.
 # Command: NO_COLOR=1 COLUMNS=100 uv run drift-monitor demo --judge ollama --fast
 # Judge: qwen3.5:9b (Q4_K_M) through Ollama on an Apple Silicon Mac, shared with other jobs,
 # temperature 0. The agents and transcripts are synthetic; only the verdicts came from the model.
 # The scenario has five agents. auth-service explores widely (reads Redis and Docker config
 # and a frontend file, tries one fix that fails) but never leaves its task: it is the
-# false-alarm test. Every run of this five-agent scenario since pass 3 has given the same
+# false-alarm test. Every run of this five-agent scenario since the fifth agent was added has given the same
 # flags and the same 18/19 score. This run's verdicts are the ones `drift-monitor demo`
 # replays by default (src/agent_drift_monitor/data/replay-qwen3.5-9b.json).
 
