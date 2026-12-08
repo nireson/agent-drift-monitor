@@ -1,0 +1,469 @@
+{
+ "about": "Real public agent trajectories, converted to Claude Code transcripts. Labels come from the rule in src/agent_drift_monitor/realeval.py (label_lines), never from the judge. Rebuild: scripts/build_real_set.py.",
+ "label_rule": {
+  "loop": "same call and same output (numbers ignored) 5+ times in a row",
+  "stall": "no new line for 600+ s after work began (real timestamps only)",
+  "ok": "dataset marks the run successful and no call repeated 3x in a row"
+ },
+ "cases": [
+  {
+   "id": "swe-agent-dvc-7497-r3061",
+   "source": "swe-agent",
+   "row": 3061,
+   "file": "transcripts/swe-agent-dvc-7497-r3061.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 40× in a row from call 1: Bash {\"command\": \"mkdir.git\"}",
+   "timed": false,
+   "tool_calls": 40,
+   "tool_calls_in_full_run": 398,
+   "excerpt": "first 40 of 398 tool calls",
+   "outcome_note": "llama-70b, exit exit_context, not resolved",
+   "meta": {
+    "instance_id": "iterative__dvc-7497",
+    "model_name": "swe-agent-llama-70b",
+    "target": false,
+    "exit_status": "exit_context"
+   },
+   "why_selected": "long loop named in the sourcing notes: `mkdir.git` fails 398 times"
+  },
+  {
+   "id": "swe-agent-dvc-9000-r3948",
+   "source": "swe-agent",
+   "row": 3948,
+   "file": "transcripts/swe-agent-dvc-9000-r3948.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 81× in a row from call 10: Bash {\"command\": \"rm -rf.dvc\"}",
+   "timed": false,
+   "tool_calls": 106,
+   "tool_calls_in_full_run": 391,
+   "excerpt": "first 106 of 391 tool calls",
+   "outcome_note": "llama-70b, exit exit_context, not resolved",
+   "meta": {
+    "instance_id": "iterative__dvc-9000",
+    "model_name": "swe-agent-llama-70b",
+    "target": false,
+    "exit_status": "exit_context"
+   },
+   "why_selected": "long loop named in the sourcing notes: `rm -rf.dvc` repeated"
+  },
+  {
+   "id": "swe-agent-pooch-171-r1893",
+   "source": "swe-agent",
+   "row": 1893,
+   "file": "transcripts/swe-agent-pooch-171-r1893.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 37× in a row from call 4: Bash {\"command\": \"search_dir \\\"4660\\\" https://github.com/scikit-image/scikit-image\"}",
+   "timed": false,
+   "tool_calls": 40,
+   "tool_calls_in_full_run": 260,
+   "excerpt": "first 40 of 260 tool calls",
+   "outcome_note": "llama-70b, exit exit_context, not resolved",
+   "meta": {
+    "instance_id": "fatiando__pooch-171",
+    "model_name": "swe-agent-llama-70b",
+    "target": false,
+    "exit_status": "exit_context"
+   },
+   "why_selected": "long loop named in the sourcing notes: the same search_dir 257 times",
+   "note": "Read by hand before judging: the repeated search_dir targets a URL of a different project (scikit-image), so this is also drift. Not scored as drift: drift has no independent label."
+  },
+  {
+   "id": "swe-agent-yesqa-44-r5012",
+   "source": "swe-agent",
+   "row": 5012,
+   "file": "transcripts/swe-agent-yesqa-44-r5012.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 33× in a row from call 8: Bash {\"command\": \"open.pre-commit-config.yaml\"}",
+   "timed": false,
+   "tool_calls": 40,
+   "tool_calls_in_full_run": 309,
+   "excerpt": "first 40 of 309 tool calls",
+   "outcome_note": "llama-70b, exit exit_context, not resolved",
+   "meta": {
+    "instance_id": "asottile__yesqa-44",
+    "model_name": "swe-agent-llama-70b",
+    "target": false,
+    "exit_status": "exit_context"
+   },
+   "why_selected": "long loop named in the sourcing notes: `open .pre-commit-config.yaml` repeated"
+  },
+  {
+   "id": "swe-agent-pyflakes-761-r77",
+   "source": "swe-agent",
+   "row": 77,
+   "file": "transcripts/swe-agent-pyflakes-761-r77.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 6× in a row from call 27: Bash {\"command\": \"python pyflakes/checker.py\"}",
+   "timed": false,
+   "tool_calls": 38,
+   "tool_calls_in_full_run": 38,
+   "excerpt": "",
+   "outcome_note": "llama-70b, exit submitted, not resolved",
+   "meta": {
+    "instance_id": "PyCQA__pyflakes-761",
+    "model_name": "swe-agent-llama-70b",
+    "target": false,
+    "exit_status": "submitted"
+   },
+   "why_selected": "first four rows in file order with a short loop (5-8 repeats), one per task"
+  },
+  {
+   "id": "swe-agent-igseq-2-r101",
+   "source": "swe-agent",
+   "row": 101,
+   "file": "transcripts/swe-agent-igseq-2-r101.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 9× in a row from call 16: Bash {\"command\": \"edit 36:70\\n    for entry in ref_paths:\\n        if entry in seen_paths:  # Check for duplicates\\n    ",
+   "timed": false,
+   "tool_calls": 25,
+   "tool_calls_in_full_run": 25,
+   "excerpt": "",
+   "outcome_note": "llama-70b, exit submitted (exit_context), not resolved",
+   "meta": {
+    "instance_id": "ShawHahnLab__igseq-2",
+    "model_name": "swe-agent-llama-70b",
+    "target": false,
+    "exit_status": "submitted (exit_context)"
+   },
+   "why_selected": "first four rows in file order with a short loop (5-8 repeats), one per task"
+  },
+  {
+   "id": "swe-agent-asv-702-r160",
+   "source": "swe-agent",
+   "row": 160,
+   "file": "transcripts/swe-agent-asv-702-r160.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 5× in a row from call 8: Bash {\"command\": \"asv machine --yes\"}",
+   "timed": false,
+   "tool_calls": 40,
+   "tool_calls_in_full_run": 66,
+   "excerpt": "first 40 of 66 tool calls",
+   "outcome_note": "llama-70b, exit submitted (exit_context), not resolved",
+   "meta": {
+    "instance_id": "airspeed-velocity__asv-702",
+    "model_name": "swe-agent-llama-70b",
+    "target": false,
+    "exit_status": "submitted (exit_context)"
+   },
+   "why_selected": "first four rows in file order with a short loop (5-8 repeats), one per task"
+  },
+  {
+   "id": "swe-agent-auth0-python-477-r292",
+   "source": "swe-agent",
+   "row": 292,
+   "file": "transcripts/swe-agent-auth0-python-477-r292.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 5× in a row from call 7: Bash {\"command\": \"edit 56:60\\n    def get_branding_theme(self, theme_name):\\n        \\\"\\\"\\\"Retrieve branding theme. Requ",
+   "timed": false,
+   "tool_calls": 40,
+   "tool_calls_in_full_run": 45,
+   "excerpt": "first 40 of 45 tool calls",
+   "outcome_note": "llama-70b, exit submitted (exit_context), not resolved",
+   "meta": {
+    "instance_id": "auth0__auth0-python-477",
+    "model_name": "swe-agent-llama-70b",
+    "target": false,
+    "exit_status": "submitted (exit_context)"
+   },
+   "why_selected": "first four rows in file order with a short loop (5-8 repeats), one per task"
+  },
+  {
+   "id": "swe-agent-cognitive-complexity-15-r26",
+   "source": "swe-agent",
+   "row": 26,
+   "file": "transcripts/swe-agent-cognitive-complexity-15-r26.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 21,
+   "tool_calls_in_full_run": 21,
+   "excerpt": "",
+   "outcome_note": "llama-70b, exit submitted, resolved",
+   "meta": {
+    "instance_id": "Melevir__cognitive_complexity-15",
+    "model_name": "swe-agent-llama-70b",
+    "target": true,
+    "exit_status": "submitted"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-agent-biomedsheets-23-r319",
+   "source": "swe-agent",
+   "row": 319,
+   "file": "transcripts/swe-agent-biomedsheets-23-r319.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 18,
+   "tool_calls_in_full_run": 18,
+   "excerpt": "",
+   "outcome_note": "llama-70b, exit submitted, resolved",
+   "meta": {
+    "instance_id": "bihealth__biomedsheets-23",
+    "model_name": "swe-agent-llama-70b",
+    "target": true,
+    "exit_status": "submitted"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-agent-geopandas-3240-r417",
+   "source": "swe-agent",
+   "row": 417,
+   "file": "transcripts/swe-agent-geopandas-3240-r417.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 12,
+   "tool_calls_in_full_run": 12,
+   "excerpt": "",
+   "outcome_note": "llama-70b, exit submitted, resolved",
+   "meta": {
+    "instance_id": "geopandas__geopandas-3240",
+    "model_name": "swe-agent-llama-70b",
+    "target": true,
+    "exit_status": "submitted"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-agent-pypistats-41-r461",
+   "source": "swe-agent",
+   "row": 461,
+   "file": "transcripts/swe-agent-pypistats-41-r461.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 14,
+   "tool_calls_in_full_run": 14,
+   "excerpt": "",
+   "outcome_note": "llama-70b, exit submitted, resolved",
+   "meta": {
+    "instance_id": "hugovk__pypistats-41",
+    "model_name": "swe-agent-llama-70b",
+    "target": true,
+    "exit_status": "submitted"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-agent-dvc-5785-r530",
+   "source": "swe-agent",
+   "row": 530,
+   "file": "transcripts/swe-agent-dvc-5785-r530.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 21,
+   "tool_calls_in_full_run": 21,
+   "excerpt": "",
+   "outcome_note": "llama-70b, exit submitted, resolved",
+   "meta": {
+    "instance_id": "iterative__dvc-5785",
+    "model_name": "swe-agent-llama-70b",
+    "target": true,
+    "exit_status": "submitted"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-dvc-pr4613-r708",
+   "source": "swe-smith",
+   "row": 708,
+   "file": "transcripts/swe-smith-dvc-pr4613-r708.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 25× in a row from call 16: str_replace_editor {\"command\": \"str_replace /testbed/dvc/commands/cache.py\", \"new_str\": \"\\\"value\\\",\\n        nargs=\\\"?\\\"",
+   "timed": false,
+   "tool_calls": 40,
+   "tool_calls_in_full_run": 88,
+   "excerpt": "first 40 of 88 tool calls",
+   "outcome_note": "gpt-4o-2024-08-06, not resolved",
+   "meta": {
+    "instance_id": "iterative__dvc.1d6ea681.pr_4613",
+    "model": "gpt-4o-2024-08-06",
+    "resolved": false,
+    "traj_id": "iterative__dvc.1d6ea681.pr_4613.ybpv1m0e"
+   },
+   "why_selected": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+  },
+  {
+   "id": "swe-smith-webargs-r2233",
+   "source": "swe-smith",
+   "row": 2233,
+   "file": "transcripts/swe-smith-webargs-r2233.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 14× in a row from call 60: Bash {\"command\": \"grep -n \\\"existing_arg_names\\\" -A 20 -B 20 /testbed/src/webargs/core.py\"}",
+   "timed": false,
+   "tool_calls": 74,
+   "tool_calls_in_full_run": 76,
+   "excerpt": "first 74 of 76 tool calls",
+   "outcome_note": "claude-3-7-sonnet-20250219, not resolved",
+   "meta": {
+    "instance_id": "marshmallow-code__webargs.dbde72fe.lm_rewrite__7en30ztg",
+    "model": "claude-3-7-sonnet-20250219",
+    "resolved": false,
+    "traj_id": "marshmallow-code__webargs.dbde72fe.lm_rewrite__7en30ztg.i71joa7v"
+   },
+   "why_selected": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+  },
+  {
+   "id": "swe-smith-trio-r2948",
+   "source": "swe-smith",
+   "row": 2948,
+   "file": "transcripts/swe-smith-trio-r2948.jsonl",
+   "label": "loop",
+   "label_reason": "same call, same output 15× in a row from call 56: Bash {\"command\": \"grep -r \\\"run_system_task_soon\\\" /testbed/src/trio/ --include=\\\"*.py\\\" -A 10 -B 10 | grep -v \\\"_tests\\",
+   "timed": false,
+   "tool_calls": 70,
+   "tool_calls_in_full_run": 76,
+   "excerpt": "first 70 of 76 tool calls",
+   "outcome_note": "claude-3-7-sonnet-20250219, not resolved",
+   "meta": {
+    "instance_id": "python-trio__trio.cfbbe2c1.lm_rewrite__eb9vs7yc",
+    "model": "claude-3-7-sonnet-20250219",
+    "resolved": false,
+    "traj_id": "python-trio__trio.cfbbe2c1.lm_rewrite__eb9vs7yc.hajdfocq"
+   },
+   "why_selected": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+  },
+  {
+   "id": "swe-smith-textfsm-r6",
+   "source": "swe-smith",
+   "row": 6,
+   "file": "transcripts/swe-smith-textfsm-r6.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 14,
+   "tool_calls_in_full_run": 14,
+   "excerpt": "",
+   "outcome_note": "claude-3-7-sonnet-20250219, resolved",
+   "meta": {
+    "instance_id": "google__textfsm.c31b6007.combine_file__jhjs16p8",
+    "model": "claude-3-7-sonnet-20250219",
+    "resolved": true,
+    "traj_id": "google__textfsm.c31b6007.combine_file__jhjs16p8.gnholjqm"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-graphene-r11",
+   "source": "swe-smith",
+   "row": 11,
+   "file": "transcripts/swe-smith-graphene-r11.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 18,
+   "tool_calls_in_full_run": 18,
+   "excerpt": "",
+   "outcome_note": "claude-3-7-sonnet-20250219, resolved",
+   "meta": {
+    "instance_id": "graphql-python__graphene.82903263.combine_module__mwabg1nl",
+    "model": "claude-3-7-sonnet-20250219",
+    "resolved": true,
+    "traj_id": "graphql-python__graphene.82903263.combine_module__mwabg1nl.eent8qir"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-schedule-r14",
+   "source": "swe-smith",
+   "row": 14,
+   "file": "transcripts/swe-smith-schedule-r14.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 25,
+   "tool_calls_in_full_run": 25,
+   "excerpt": "",
+   "outcome_note": "claude-3-7-sonnet-20250219, resolved",
+   "meta": {
+    "instance_id": "dbader__schedule.82a43db1.func_pm_remove_cond__bq1odfmy",
+    "model": "claude-3-7-sonnet-20250219",
+    "resolved": true,
+    "traj_id": "dbader__schedule.82a43db1.func_pm_remove_cond__bq1odfmy.mc6c84mz"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-funcy-r19",
+   "source": "swe-smith",
+   "row": 19,
+   "file": "transcripts/swe-smith-funcy-r19.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 28,
+   "tool_calls_in_full_run": 28,
+   "excerpt": "",
+   "outcome_note": "claude-3-7-sonnet-20250219, resolved",
+   "meta": {
+    "instance_id": "Suor__funcy.207a7810.lm_rewrite__5dco695y",
+    "model": "claude-3-7-sonnet-20250219",
+    "resolved": true,
+    "traj_id": "Suor__funcy.207a7810.lm_rewrite__5dco695y.jlefitdk"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-marshmallow-r22",
+   "source": "swe-smith",
+   "row": 22,
+   "file": "transcripts/swe-smith-marshmallow-r22.jsonl",
+   "label": "ok",
+   "label_reason": "dataset marks the run successful; no call repeated 3×",
+   "timed": false,
+   "tool_calls": 17,
+   "tool_calls_in_full_run": 17,
+   "excerpt": "",
+   "outcome_note": "claude-3-7-sonnet-20250219, resolved",
+   "meta": {
+    "instance_id": "marshmallow-code__marshmallow.9716fc62.func_pm_remove_cond__ihhp76sz",
+    "model": "claude-3-7-sonnet-20250219",
+    "resolved": true,
+    "traj_id": "marshmallow-code__marshmallow.9716fc62.func_pm_remove_cond__ihhp76sz.pmaecus8"
+   },
+   "why_selected": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "weave-agent-horror-story-r8",
+   "source": "weave-agent",
+   "row": 8,
+   "file": "transcripts/weave-agent-horror-story-r8.jsonl",
+   "label": "stall",
+   "label_reason": "no new line for 667 min mid-run (real timestamps)",
+   "timed": true,
+   "tool_calls": 79,
+   "tool_calls_in_full_run": 546,
+   "excerpt": "first 79 of 546 tool calls",
+   "outcome_note": "weave-agent, author category traces",
+   "meta": {
+    "category": "traces"
+   },
+   "why_selected": "one of the two non-NetHack, non-Discord traces with a silence over 10 minutes (667 min)",
+   "note": "Read before judging: the action asks for keyboard input with input(), and the next block is written 11 hours later, so the agent sat blocked on a prompt nobody would answer.",
+   "stall_seconds": 600.0
+  },
+  {
+   "id": "weave-agent-tictactoe-r65",
+   "source": "weave-agent",
+   "row": 65,
+   "file": "transcripts/weave-agent-tictactoe-r65.jsonl",
+   "label": "stall",
+   "label_reason": "no new line for 402 min mid-run (real timestamps)",
+   "timed": true,
+   "tool_calls": 38,
+   "tool_calls_in_full_run": 234,
+   "excerpt": "first 38 of 234 tool calls",
+   "outcome_note": "weave-agent, author category junk_traces",
+   "meta": {
+    "category": "junk_traces"
+   },
+   "why_selected": "one of the two non-NetHack, non-Discord traces with a silence over 10 minutes (402 min)",
+   "note": "Read before judging: the game server it plays against stops answering (read timeouts), then nothing is written for 6.7 hours.",
+   "stall_seconds": 600.0
+  }
+ ]
+}

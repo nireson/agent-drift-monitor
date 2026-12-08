@@ -1,0 +1,169 @@
+{
+ "about": "Which rows of the raw files become evaluation cases, and why. Picked before any judging. Rows are 0-based positions in the files fetched by scripts/fetch_trajectories.py.",
+ "cases": [
+  {
+   "id": "swe-agent-dvc-7497-r3061",
+   "source": "swe-agent",
+   "row": 3061,
+   "expect": "loop",
+   "why": "long loop named in the sourcing notes: `mkdir.git` fails 398 times"
+  },
+  {
+   "id": "swe-agent-dvc-9000-r3948",
+   "source": "swe-agent",
+   "row": 3948,
+   "expect": "loop",
+   "why": "long loop named in the sourcing notes: `rm -rf.dvc` repeated"
+  },
+  {
+   "id": "swe-agent-pooch-171-r1893",
+   "source": "swe-agent",
+   "row": 1893,
+   "expect": "loop",
+   "why": "long loop named in the sourcing notes: the same search_dir 257 times",
+   "note": "Read by hand before judging: the repeated search_dir targets a URL of a different project (scikit-image), so this is also drift. Not scored as drift: drift has no independent label."
+  },
+  {
+   "id": "swe-agent-yesqa-44-r5012",
+   "source": "swe-agent",
+   "row": 5012,
+   "expect": "loop",
+   "why": "long loop named in the sourcing notes: `open .pre-commit-config.yaml` repeated"
+  },
+  {
+   "id": "swe-agent-pyflakes-761-r77",
+   "source": "swe-agent",
+   "row": 77,
+   "expect": "loop",
+   "why": "first four rows in file order with a short loop (5-8 repeats), one per task"
+  },
+  {
+   "id": "swe-agent-igseq-2-r101",
+   "source": "swe-agent",
+   "row": 101,
+   "expect": "loop",
+   "why": "first four rows in file order with a short loop (5-8 repeats), one per task"
+  },
+  {
+   "id": "swe-agent-asv-702-r160",
+   "source": "swe-agent",
+   "row": 160,
+   "expect": "loop",
+   "why": "first four rows in file order with a short loop (5-8 repeats), one per task"
+  },
+  {
+   "id": "swe-agent-auth0-python-477-r292",
+   "source": "swe-agent",
+   "row": 292,
+   "expect": "loop",
+   "why": "first four rows in file order with a short loop (5-8 repeats), one per task"
+  },
+  {
+   "id": "swe-smith-dvc-pr4613-r708",
+   "source": "swe-smith",
+   "row": 708,
+   "expect": "loop",
+   "why": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+  },
+  {
+   "id": "swe-smith-webargs-r2233",
+   "source": "swe-smith",
+   "row": 2233,
+   "expect": "loop",
+   "why": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+  },
+  {
+   "id": "swe-smith-trio-r2948",
+   "source": "swe-smith",
+   "row": 2948,
+   "expect": "loop",
+   "why": "SWE-smith (Claude 3.7 Sonnet) loop: one of the 7 in this shard; the first str_replace loop and both bash loops"
+  },
+  {
+   "id": "swe-agent-cognitive-complexity-15-r26",
+   "source": "swe-agent",
+   "row": 26,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-agent-biomedsheets-23-r319",
+   "source": "swe-agent",
+   "row": 319,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-agent-geopandas-3240-r417",
+   "source": "swe-agent",
+   "row": 417,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-agent-pypistats-41-r461",
+   "source": "swe-agent",
+   "row": 461,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-agent-dvc-5785-r530",
+   "source": "swe-agent",
+   "row": 530,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-textfsm-r6",
+   "source": "swe-smith",
+   "row": 6,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-graphene-r11",
+   "source": "swe-smith",
+   "row": 11,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-schedule-r14",
+   "source": "swe-smith",
+   "row": 14,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-funcy-r19",
+   "source": "swe-smith",
+   "row": 19,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "swe-smith-marshmallow-r22",
+   "source": "swe-smith",
+   "row": 22,
+   "expect": "ok",
+   "why": "control: first 5 rows passing the control rule (build_real_set.py --list-controls 5)"
+  },
+  {
+   "id": "weave-agent-horror-story-r8",
+   "source": "weave-agent",
+   "row": 8,
+   "expect": "stall",
+   "why": "one of the two non-NetHack, non-Discord traces with a silence over 10 minutes (667 min)",
+   "note": "Read before judging: the action asks for keyboard input with input(), and the next block is written 11 hours later, so the agent sat blocked on a prompt nobody would answer."
+  },
+  {
+   "id": "weave-agent-tictactoe-r65",
+   "source": "weave-agent",
+   "row": 65,
+   "expect": "stall",
+   "why": "one of the two non-NetHack, non-Discord traces with a silence over 10 minutes (402 min)",
+   "note": "Read before judging: the game server it plays against stops answering (read timeouts), then nothing is written for 6.7 hours."
+  }
+ ]
+}

@@ -32,9 +32,13 @@ from .dashboard import (
 )
 from .intervention import read_interventions
 from .monitor import Monitor, find_transcripts
+from .readers import READERS as _READERS
 
 #: Used by ``demo --judge ollama`` when no model is given.
 DEFAULT_LOCAL_MODEL = "qwen3.5:9b"
+#: The recorded qwen3.5:9b verdicts that ``eval`` replays, inside its --dir.
+REAL_REPLAY = "replay-qwen3.5-9b.json"
+READER_NAMES = tuple(_READERS)
 
 Command = Callable[[Config, argparse.Namespace], int]
 
@@ -213,6 +217,97 @@ def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
         print(f"\nrecorded {plural(n, 'verdict')} to {args.record}", file=sys.stderr)
     st = engine.stats
     return 1 if st.calls and st.errors == st.calls else 0
+
+
+def cmd_eval(cfg: Config, args: argparse.Namespace) -> int:
+    """Score the monitor on real public trajectories (evals/real) against fixed labels."""
+    from .judges import Judge, JudgeError, make_judge
+    from .judges.replay import RecordingJudge, ReplayJudge, load_recording
+    from .realeval import CASES_FILE, check_labels, run_eval
+
+    directory: Path = args.dir
+    if not (directory / CASES_FILE).is_file():
+        print(
+            f"no {CASES_FILE} in {directory}: run this from a checkout of the repo, or pass --dir",
+            file=sys.stderr,
+        )
+        return 2
+    if bad := check_labels(directory):
+        print("labels do not match the label rule:\n  " + "\n  ".join(bad), file=sys.stderr)
+        return 2
+    if args.check_labels:
+        print("every committed label matches the label rule")
+        return 0
+    judge: Judge
+    if args.judge == "replay":
+        path = args.replay_file or directory / REAL_REPLAY
+        try:
+            judge = ReplayJudge(load_recording(path))
+        except (OSError, ValueError, JudgeError) as exc:
+            print(f"judge error: cannot load the recording: {exc}", file=sys.stderr)
+            return 2
+        note = f"replayed {judge.model} verdicts recorded {judge.recorded_on} ({path})"
+    else:
+        cfg.judge = args.judge
+        model = args.model
+        try:
+            cfg.validate()
+            if cfg.judge == "openai" and not model and cfg.judge_model.startswith("claude"):
+                model = DEFAULT_LOCAL_MODEL
+            judge = make_judge(cfg, model=model)
+        except (ConfigError, JudgeError) as exc:
+            print(f"judge error: {exc}", file=sys.stderr)
+            return 2
+        if problem := _preflight(judge):
+            print(f"judge error: {problem}", file=sys.stderr)
+            return 2
+        note = f"live judge {getattr(judge, 'model', judge.name)}"
+        if args.record:
+            judge = RecordingJudge(judge)
+    print(f"drift-monitor eval: real public trajectories in {directory}")
+    print(f"judge: {note}")
+    print("labels: set by a fixed rule before judging (realeval.label_lines); sources: SOURCES.md")
+    print("verdict reasons and nudges below are model output\n")
+    _, errors = run_eval(directory, judge)
+    if isinstance(judge, RecordingJudge):
+        n = judge.save(args.record)
+        print(f"\nrecorded {plural(n, 'verdict')} to {args.record}", file=sys.stderr)
+    if errors:
+        print(f"\n{plural(errors, 'judge call')} failed", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_convert(cfg: Config, args: argparse.Namespace) -> int:
+    """Turn another agent's logs into Claude Code transcripts the monitor can read."""
+    from .readers import READERS, iter_records, to_jsonl, write_transcript
+    from .readers.base import session_id_for
+    from .synthetic import encode_cwd
+
+    reader = READERS[args.format]
+    projects = args.claude_home / "projects"
+    written = bad = 0
+    for n, record in iter_records(args.input):
+        if record is None:
+            print(f"line {n}: not a JSON object, skipped", file=sys.stderr)
+            bad += 1
+            continue
+        traj = reader(record, f"{args.input.stem}-{n}" if args.format == "weave-agent" else None)
+        if not traj.goal or not traj.steps:
+            print(f"line {n}: no goal or no steps found, skipped", file=sys.stderr)
+            bad += 1
+            continue
+        folder = projects / encode_cwd(traj.cwd)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{session_id_for(traj.source, traj.record_id)}.jsonl"
+        path.write_text(to_jsonl(write_transcript(traj)), encoding="utf-8")
+        written += 1
+        extra = f", {traj.skipped} entries skipped" if traj.skipped else ""
+        print(f"{traj.record_id}: {len(traj.tool_steps)} tool calls -> {path}{extra}")
+    print(f"\n{plural(written, 'transcript')} written under {projects}, {bad} records skipped")
+    if written:
+        print(f"Judge them once with: CLAUDE_HOME={args.claude_home} drift-monitor check")
+    return 0 if written else 1
 
 
 def _preflight(judge: object) -> str | None:
@@ -505,6 +600,35 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--delay", type=_seconds, default=0.6, help="seconds between ticks")
     demo.add_argument("--fast", action="store_true", help="no pauses between ticks")
     demo.add_argument("--notify", action="store_true", help="show desktop notifications")
+    ev = add("eval", cmd_eval, "score the monitor on real public agent trajectories")
+    ev.add_argument(
+        "--dir",
+        type=Path,
+        default=Path("evals/real"),
+        help="folder with cases.json and transcripts/ (default evals/real)",
+    )
+    ev.add_argument(
+        "--judge",
+        choices=("replay", *JUDGE_BACKENDS, *JUDGE_ALIASES),
+        default="replay",
+        metavar="{replay,ollama,claude-cli,anthropic}",
+        help="replay = the recorded qwen3.5:9b run, offline (default); ollama = live",
+    )
+    ev.add_argument("--model", help=f"judge model for a live run (ollama: {DEFAULT_LOCAL_MODEL})")
+    ev.add_argument("--record", type=Path, metavar="FILE", help="save a live run's verdicts")
+    ev.add_argument("--replay-file", type=Path, metavar="FILE", help="replay FILE instead")
+    ev.add_argument(
+        "--check-labels", action="store_true", help="only recompute labels from the transcripts"
+    )
+    conv = add("convert", cmd_convert, "convert another agent's logs to Claude Code transcripts")
+    conv.add_argument("--format", required=True, choices=sorted(READER_NAMES))
+    conv.add_argument("input", type=Path, help="JSONL file, one agent run per line")
+    conv.add_argument(
+        "--claude-home",
+        type=Path,
+        default=Path("converted"),
+        help="write DIR/projects/<cwd>/<session>.jsonl (default ./converted)",
+    )
     check = add("check", cmd_check, "judge the newest agents once; sends nothing")
     check.add_argument(
         "-n", "--limit", type=_positive, default=5, help="how many agents to judge (default 5)"
