@@ -22,6 +22,7 @@ class Status(StrEnum):
     ACTIVE = "active"  # produced activity recently
     STALLED = "stalled"  # quiet for a while in the middle of work
     IDLE = "idle"  # quiet, but its last move was a message to the user
+    FINISHED = "finished"  # a sub-agent that handed back its result
 
 
 class Verdict(StrEnum):
@@ -84,6 +85,10 @@ class Agent:
     goal_prompt: str = ""  # the opening user prompt, which states the goal
     is_subagent: bool = False
     is_judge: bool = False  # one of our own judge calls; never supervised
+    role: str = ""  # sub-agent name or description from its .meta.json, if any
+    parent_id: str = ""  # the session that spawned this sub-agent
+    finished: bool = False  # .meta.json says the sub-agent finished
+    goal_wrapped: bool = False  # goal came from a harness wrapper; a later task may refine it
 
     # live tracking state
     offset: int = 0  # bytes of the transcript consumed so far
@@ -94,6 +99,7 @@ class Agent:
     eval_signature: str = ""  # hash of the activity last judged
     actionable_streak: int = 0  # consecutive actionable verdicts (for confirm_passes)
     flagged: bool = False  # we alerted or nudged, and it has not recovered yet
+    nudge_delivered: bool = False  # a nudge was actually typed into its session
 
     @property
     def goal(self) -> str:
@@ -102,7 +108,10 @@ class Agent:
     @property
     def label(self) -> str:
         project = Path(self.cwd).name if self.cwd else "?"
-        return f"{project}:{self.session_id.removeprefix('agent-')[:8]}"
+        sid = self.session_id.removeprefix("agent-")[:8]
+        if self.role:
+            return f"{project} › {self.role}:{sid}"
+        return f"{project}:{sid}"
 
     @property
     def readable(self) -> bool:
@@ -125,6 +134,8 @@ class Agent:
             "cwd": self.cwd,
             "git_branch": self.git_branch,
             "kind": "subagent" if self.is_subagent else "session",
+            "role": self.role,
+            "parent_id": self.parent_id,
             "goal": self.goal,
             "status": self.status.value,
             "last_activity": self.last_activity,

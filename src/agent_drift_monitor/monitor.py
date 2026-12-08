@@ -6,8 +6,9 @@ Each :meth:`Monitor.poll`:
    sessions live at ``<project>/<session>.jsonl`` and sub-agents, including
    workflow agents, under ``<project>/<session>/subagents/**/agent-*.jsonl``,
 2. tails each transcript from its saved byte offset,
-3. recomputes each agent's coarse :class:`Status`,
-4. forgets agents that have been silent past the forget window.
+3. reads a sub-agent's ``agent-*.meta.json`` (role, and whether it finished),
+4. recomputes each agent's coarse :class:`Status`,
+5. forgets agents that have been silent past the forget window.
 
 No LLM calls happen here. Discovery is cheap and runs often; judging is
 expensive and runs on its own, slower cadence in the engine.
@@ -15,6 +16,7 @@ expensive and runs on its own, slower cadence in the engine.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -25,12 +27,16 @@ from .config import Config
 from .judges.prompt import SELF_EVAL_MARKER
 from .models import Agent, Event, Status
 
+#: Tool calls that end a sub-agent's run: it returned its result to the caller.
+TERMINAL_TOOLS = frozenset({"StructuredOutput", "SubagentHandback"})
+
 
 class Monitor:
     def __init__(self, config: Config, clock: Callable[[], float] = time.time) -> None:
         self.cfg = config
         self.clock = clock
         self.agents: dict[str, Agent] = {}
+        self._meta_mtime: dict[str, float] = {}
 
     def _transcripts(self) -> Iterator[Path]:
         yield from find_transcripts(self.cfg.projects_dir)
@@ -38,18 +44,26 @@ class Monitor:
     def poll(self) -> dict[str, list[Event]]:
         """Run one scan. Returns ``{session_id: new_events}`` for agents that changed."""
         changes: dict[str, list[Event]] = {}
+        horizon = self.clock() - self.cfg.forget_seconds
         for path in self._transcripts():
             try:
-                size = path.stat().st_size
+                st = path.stat()
             except OSError:
                 continue
+            size = st.st_size
             sid = path.stem
             agent = self.agents.get(sid)
+            if agent is None and st.st_mtime < horizon:
+                continue  # untouched for longer than the forget window: don't parse it
             if agent is None:
                 agent = self.agents[sid] = Agent(session_id=sid, transcript=path)
                 agent.is_subagent = "subagents" in path.parts
+                if agent.is_subagent:
+                    agent.parent_id = path.parts[path.parts.index("subagents") - 1]
             elif size < agent.offset:
                 agent.offset = 0  # truncated or replaced: start over
+            if agent.is_subagent:
+                self._read_meta(agent, path)
             if size == agent.offset:
                 continue
 
@@ -78,17 +92,58 @@ class Monitor:
             agent.git_branch = obj["gitBranch"]
         if obj.get("isSidechain"):
             agent.is_subagent = True  # a spawned sub-agent's own transcript
-        if not agent.goal_prompt and (text := transcript.prompt_text(obj)):
+        if agent.goal_prompt and not agent.goal_wrapped:
+            return
+        text, kind = transcript.prompt_parts(obj)
+        if not text:
+            return
+        if not agent.goal_prompt:
             # A sub-agent's transcript opens with the task it was handed, so the
             # first prompt works as the goal for sessions and sub-agents alike.
             agent.goal_prompt = text
+            agent.goal_wrapped = kind == "request"
             if SELF_EVAL_MARKER in text:
                 agent.is_judge = True
+        elif kind == "task":
+            # Workflow sub-agents get the relayed human request first and their
+            # concrete assignment second. The assignment is the better goal.
+            agent.goal_prompt = text
+            agent.goal_wrapped = False
+        else:
+            agent.goal_wrapped = False  # an ordinary follow-up; keep the first goal
+
+    def _read_meta(self, agent: Agent, path: Path) -> None:
+        """Pick up role and ``finished`` from ``agent-<id>.meta.json``, when present.
+
+        Re-read only when the file changes. Unknown or malformed files are ignored.
+        """
+        meta = path.with_name(path.stem + ".meta.json")
+        try:
+            mtime = meta.stat().st_mtime
+        except OSError:
+            return
+        if self._meta_mtime.get(agent.session_id) == mtime:
+            return
+        self._meta_mtime[agent.session_id] = mtime
+        try:
+            data = json.loads(meta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        agent.finished = data.get("finished") is True
+        role = data.get("name") or data.get("description") or ""
+        if not role and data.get("agentType") not in (None, "general-purpose"):
+            role = data.get("agentType", "")
+        if isinstance(role, str) and role.strip():
+            agent.role = transcript.truncate(role, 24)
 
     def _reclassify(self, now: float) -> None:
         for agent in self.agents.values():
             if not agent.last_activity:
                 agent.status = Status.STARTING
+            elif agent.finished or handed_back(agent.recent):
+                agent.status = Status.FINISHED
             elif now - agent.last_activity < self.cfg.stall_seconds:
                 agent.status = Status.ACTIVE
             elif agent.recent and agent.recent[-1].kind == "text":
@@ -104,6 +159,7 @@ class Monitor:
         ]
         for sid in stale:
             del self.agents[sid]
+            self._meta_mtime.pop(sid, None)
 
     def unreadable(self) -> int:
         """Transcripts that yielded no events and no goal (empty, partial or not ours)."""
@@ -121,6 +177,22 @@ class Monitor:
             if a.readable and not a.is_judge and self.cfg.should_watch(a.cwd)
         ]
         return sorted(agents, key=lambda a: a.last_activity, reverse=True)
+
+
+def handed_back(events: list[Event]) -> bool:
+    """True if the newest tool call is a terminal one that did not fail.
+
+    A workflow sub-agent ends by calling ``StructuredOutput`` (or
+    ``SubagentHandback``), and its transcript then stops on that call's result.
+    Without this, every finished sub-agent would look stalled mid-task.
+    """
+    for i in range(len(events) - 1, -1, -1):
+        ev = events[i]
+        if ev.kind == "tool_use":
+            if ev.tool not in TERMINAL_TOOLS:
+                return False
+            return not any(e.kind == "tool_result" and e.is_error for e in events[i + 1 :])
+    return False
 
 
 #: Files under projects/ that are not agent transcripts.

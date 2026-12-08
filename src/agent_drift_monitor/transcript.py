@@ -54,9 +54,13 @@ def _block_event(block: dict[str, Any], ts: float, role: str) -> Event | None:
         return None
 
     if kind == "text":
-        return Event(ts=ts, kind="text", summary=truncate(str(block.get("text", ""))))
+        text = str(block.get("text", ""))
+        return Event(ts=ts, kind="text", summary=truncate(text)) if text.strip() else None
     if kind == "thinking":
-        return Event(ts=ts, kind="thinking", summary=truncate(str(block.get("thinking", ""))))
+        # Recent Claude Code versions store thinking with the text redacted.
+        # An empty [THINKING] line tells the judge nothing and takes a slot.
+        text = str(block.get("thinking", ""))
+        return Event(ts=ts, kind="thinking", summary=truncate(text)) if text.strip() else None
     if kind == "tool_use":
         name = str(block.get("name", "?"))
         inp = block.get("input") or {}
@@ -121,26 +125,71 @@ def read_new(path: Path, offset: int) -> tuple[int, list[ParsedLine]]:
     return offset + len(complete), [parse_line(raw) for raw in lines]
 
 
-def prompt_text(obj: dict[str, Any]) -> str:
-    """The human-written prompt in a user line, or "" if it isn't one.
+#: How much of the opening prompt is kept as the goal. Long prompts keep their
+#: head and tail, since the ask is often restated at the end.
+GOAL_CHARS = 2000
+_GOAL_TAIL = 500
+
+#: Orchestrators wrap a sub-agent's task in a preamble, with the real text
+#: indented below a ``[header]`` line. ``request`` is the relayed human ask;
+#: ``task`` is the concrete assignment and makes the better goal.
+_WRAPPERS = (
+    ("[Workflow harness — computed task]", "task"),
+    ("[Workflow harness — user request]", "request"),
+)
+
+
+def clip_goal(text: str, n: int = GOAL_CHARS) -> str:
+    """Collapse whitespace; if longer than ``n``, keep the head and the tail."""
+    text = " ".join(text.split())
+    if len(text) <= n:
+        return text
+    tail = min(_GOAL_TAIL, n // 4)
+    return text[: n - tail - 3] + " … " + text[-tail:]
+
+
+def unwrap_prompt(text: str) -> tuple[str, str]:
+    """Strip a known orchestration wrapper. Returns ``(body, kind)``.
+
+    ``kind`` is ``"plain"`` for an ordinary prompt, else ``"task"`` or
+    ``"request"``. The body of a wrapped prompt is its indented lines, dedented.
+    """
+    for marker, kind in _WRAPPERS:
+        if text.startswith(marker):
+            body = [ln[2:] for ln in text.splitlines() if ln.startswith("  ")]
+            return "\n".join(body).strip() or text, kind
+    return text, "plain"
+
+
+def prompt_parts(obj: dict[str, Any]) -> tuple[str, str]:
+    """The human-written prompt in a user line as ``(text, kind)``, or ``("", "")``.
 
     Tool results, slash-command wrappers and other system-injected turns (which
-    start with an XML-ish tag) are not prompts.
+    start with an XML-ish tag) are not prompts. Text blocks that are tagged
+    system reminders are skipped, so a prompt that carries one still counts.
     """
     if obj.get("type") != "user":
-        return ""
+        return "", ""
     content = (obj.get("message") or {}).get("content", "")
     if isinstance(content, str):
         text = content
     elif isinstance(content, list):
-        text = " ".join(
+        text = "\n".join(
             str(b.get("text", ""))
             for b in content
-            if isinstance(b, dict) and b.get("type") == "text"
+            if isinstance(b, dict)
+            and b.get("type") == "text"
+            and not str(b.get("text", "")).lstrip().startswith("<")
         )
     else:
-        return ""
+        return "", ""
     text = text.strip()
     if not text or text.startswith("<"):
-        return ""
-    return truncate(text, 400)
+        return "", ""
+    body, kind = unwrap_prompt(text)
+    return clip_goal(body), kind
+
+
+def prompt_text(obj: dict[str, Any]) -> str:
+    """The human-written prompt in a user line, or "" if it isn't one."""
+    return prompt_parts(obj)[0]
