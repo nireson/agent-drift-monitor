@@ -8,7 +8,8 @@ downloads them, pinned to the revisions and SHA-256 hashes below.
 What is committed from them is converted, cut-down excerpts:
 
 - `evals/real/transcripts/*.jsonl`: 23 runs turned into Claude Code transcripts, each text field cut to 1,200 characters and email addresses replaced with `<email>`;
-- `tests/fixtures/real/*.json`: three short slices of raw records used as test fixtures.
+- `tests/fixtures/real/*.json`: three short slices of raw records used as test fixtures;
+- `docs/real-demo.gif`, `docs/real-demo.png`, `docs/real-loop.png`: derived images, rendered by `scripts/render_real.py` from three of those excerpts (`swe-agent-dvc-7497-r3061`, `swe-smith-textfsm-r6`, `weave-agent-tictactoe-r65`) plus the scores on all 23. They quote the agents' own calls and outputs (clipped) and the recorded qwen3.5:9b verdicts, which are model output. Each image carries the source credits.
 
 None of these sources endorses this project.
 

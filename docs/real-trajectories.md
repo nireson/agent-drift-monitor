@@ -5,6 +5,19 @@ Llama 3.1 models, SWE-agent on Claude 3.7 Sonnet and GPT-4o via SWE-smith,
 and weave-agent). Each run was scored against labels fixed before any model
 saw it. The judge is qwen3.5:9b, running locally through Ollama.
 
+<picture>
+  <source media="(max-width: 600px)" srcset="real-loop.png">
+  <img src="real-demo.gif" alt="drift-monitor on real public runs: a Llama 3.1 SWE-agent run looping on 'mkdir.git' flagged at call 7, a resolved Claude 3.7 Sonnet run left alone, a weave-agent run flagged as stuck before a 6 h 42 min silence, and the scores">
+</picture>
+
+Replayed qwen3.5:9b verdicts on public trajectories (the run `drift-monitor eval`
+replays). Agent lines are the agents' own calls and outputs, clipped; the
+reasons and nudges are model output. Credits: nebius/SWE-agent-trajectories
+(CC-BY-4.0, Built with Llama), SWE-smith trajectories (MIT), weave-agent traces
+(CC0); see [SOURCES.md](../SOURCES.md). The SWE runs have no timestamps, so the
+monitor's clock for them is synthetic. [Phone-width still](real-loop.png) ·
+[all four frames as one image](real-demo.png) · rebuilt by `scripts/make_demo.sh`.
+
 Reproduce it offline in about a second, from the recorded verdicts:
 
 ```bash
