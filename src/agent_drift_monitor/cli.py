@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -16,13 +17,17 @@ from . import __version__
 from .config import JUDGE_ALIASES, JUDGE_BACKENDS, Config, ConfigError, default_config_path
 from .dashboard import (
     Style,
+    fit,
     fmt_age,
+    plural,
     render_interventions,
     render_judgements,
     render_status,
+    sanitize,
     shorten,
     term_width,
     use_color,
+    wrap,
 )
 from .intervention import read_interventions
 from .monitor import Monitor, find_transcripts
@@ -58,10 +63,26 @@ def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
 
+    last_failure = ""
+
     def show(results: list[Judgement]) -> None:
+        nonlocal last_failure
         if not results:
             return
-        print(style.dim(f"── {time.strftime('%H:%M:%S')} ".ljust(term_width(), "─")))
+        stamp = style.dim(f"── {time.strftime('%H:%M:%S')} ".ljust(term_width(), "─"))
+        errors = {r.error for r in results}
+        if len(errors) == 1 and None not in errors:
+            # Every call failed the same way. Say it once, then just the retry.
+            failure = errors.pop() or ""
+            if failure == last_failure:
+                print(
+                    f"{stamp}\n   {style.dim(f'(same error, retrying in {engine.backoff:.0f}s)')}"
+                )
+                return
+            last_failure = failure
+        else:
+            last_failure = ""
+        print(stamp)
         for line in render_judgements(results, style):
             print(line, flush=True)
 
@@ -72,7 +93,8 @@ def cmd_watch(cfg: Config, args: argparse.Namespace) -> int:
     if problem := _preflight(judge):
         print(style.red(f"warning   {problem}"))
     print("Verdicts print here as they arrive. Ctrl-C to stop.\n")
-    Engine(cfg, judge=judge, on_judgements=show).run()
+    engine = Engine(cfg, judge=judge, on_judgements=show)
+    engine.run()
     return 0
 
 
@@ -97,22 +119,24 @@ def cmd_agents(cfg: Config, args: argparse.Namespace) -> int:
         counts[a.status.value] = counts.get(a.status.value, 0) + 1
     subs = sum(a.is_subagent for a in agents)
     summary = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()))
-    noun = "agent" if len(agents) == 1 else "agents"
-    print(f"{len(agents)} {noun} ({summary}); {subs} sub-agent(s)")
+    print(f"{plural(len(agents), 'agent')} ({summary}); {plural(subs, 'sub-agent')}")
     if hidden := monitor.unreadable():
-        print(f"{hidden} unreadable transcript(s) hidden")
+        print(f"{plural(hidden, 'unreadable transcript')} hidden")
     print()
-    label_w = max(len(a.label) for a in agents)
     width = term_width()
+    # label, status (8), "59m ago" (8), kind (9): fit the label into what is left
+    label_w = min(max(len(a.label) for a in agents), max(20, width - 31))
     for a in agents:
         kind = "sub-agent" if a.is_subagent else "session"
-        print(
-            f"{a.label:<{label_w}}  {a.status.value:<8} idle {fmt_age(a.idle_seconds()):<6} {kind}"
-        )
-        goal = a.goal if args.verbose else shorten(a.goal, width - 10)
-        print(f"    goal: {goal}")
-        if args.verbose and a.parent_id:
-            print(f"    parent session: {a.parent_id[:8]}")
+        when = f"{fmt_age(a.idle_seconds())} ago"
+        print(f"{fit(a.label, label_w):<{label_w}}  {a.status.value:<8} {when:<8} {kind}")
+        if args.verbose:
+            for line in wrap("goal:", a.goal, width, indent=4, max_lines=6):
+                print(line)
+            if a.parent_id:
+                print(f"    parent: {sanitize(a.parent_id[:8])}")
+        else:
+            print(f"    goal: {shorten(a.goal, width - 10)}")
     return 0
 
 
@@ -191,7 +215,7 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
     chosen = ready[: args.limit]
     style = Style(use_color())
     print(
-        f"{len(watched)} agents visible · {len(ready)} would be judged "
+        f"{plural(len(watched), 'agent')} visible · {len(ready)} would be judged "
         f"(active or stalled, quiet < {fmt_age(cfg.judge_max_idle)}) · checking {len(chosen)}"
     )
     if not chosen:
@@ -202,26 +226,31 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
 
         now = time.time()
         total = 0
-        label_w = max(len(a.label) for a in chosen)
+        label_w = min(max(len(a.label) for a in chosen), max(20, term_width() - 28))
         for a in chosen:
             tokens = (len(SYSTEM_PROMPT) + len(build_prompt(a, now))) // 4
             total += tokens
-            print(f"  {a.label:<{label_w}}  {a.status.value:<8} ~{tokens:,} tokens")
+            print(f"  {fit(a.label, label_w):<{label_w}}  {a.status.value:<8} ~{tokens:,} tokens")
         dollars = haiku_dollars(total, 80 * len(chosen))
-        print(
-            f"\n{len(chosen)} calls, ~{total:,} input tokens (about 4 chars/token); "
-            f"~${dollars:.4f} at Haiku 5.5 prices, $0 on a local model. Nothing was sent."
-        )
+        print(f"\n{plural(len(chosen), 'call')}, ~{total:,} input tokens (about 4 chars/token)")
+        print(f"~${dollars:.4f} at Haiku 5.5 prices, $0 on a local model")
+        print(style.dim("Nothing was sent."))
         return 0
     print(style.dim(f"judge {engine.judge_label} · nothing is recorded or sent\n"))
     started = time.monotonic()
     results = engine.judge_pass(chosen)
     for line in render_judgements(results, style, suggest=True):
         print(line)
+    if args.verbose:
+        # What each verdict was based on: the newest events in its window.
+        for r in results:
+            print(style.dim(f"\n   recent events  {fit(r.agent.label, 60)}"))
+            for e in r.agent.recent[-5:]:
+                print(style.dim(f"     · [{e.kind}] {shorten(e.summary, term_width() - 16)}"))
     st = engine.stats
     print(
         style.dim(
-            f"\n{st.calls} calls in {time.monotonic() - started:.0f}s "
+            f"\n{plural(st.calls, 'call')} in {time.monotonic() - started:.0f}s "
             f"({st.errors} failed) · ~{st.est_tokens_in:,} input tokens"
         )
     )
@@ -241,9 +270,19 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
     print(f"drift-monitor {__version__} doctor\n")
     pdir = cfg.projects_dir
     found = find_transcripts(pdir)
-    subs = sum("subagents" in p.parts for p in found)
+    monitor = Monitor(cfg)
+    monitor.poll()
+    readable = sum(a.readable for a in monitor.agents.values())
+    subs = sum(a.readable and a.is_subagent for a in monitor.agents.values())
+    skipped = monitor.unreadable()
+    older = len(found) - len(monitor.agents)
+    detail = f"{readable} readable ({subs} sub-agent)"
+    if skipped:
+        detail += f", {skipped} unreadable"
+    if older > 0:
+        detail += f", {older} older than forget_seconds"
     check("projects dir exists", pdir.is_dir(), str(pdir))
-    check("transcripts found", bool(found), f"{len(found)} ({subs} sub-agent)")
+    check("transcripts found", bool(found), detail)
     if cfg.judge == "openai":
         import urllib.request
 
@@ -332,6 +371,26 @@ def _seconds(raw: str) -> float:
     return value
 
 
+def _positive(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {raw!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
+VERBOSE_HELP = {
+    "watch": "also log to stderr",
+    "status": "full goal, reasons, nudges and recent events",
+    "agents": "full goal (wrapped) and parent session",
+    "interventions": "full nudge, reason and delivery detail",
+    "demo": "also print the engine's log lines",
+    "check": "also show the recent events each verdict was based on",
+}
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="drift-monitor",
@@ -345,7 +404,11 @@ def build_parser() -> argparse.ArgumentParser:
     def add(name: str, fn: Command, help_: str) -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_, description=help_)
         sp.add_argument(
-            "-v", "--verbose", action="store_true", help="full text, recent events and logging"
+            "-v", "--verbose", action="store_true", help=VERBOSE_HELP.get(name, "more detail")
+        )
+        # Accept --config after the command too (`drift-monitor doctor --config x.toml`).
+        sp.add_argument(
+            "--config", type=Path, default=argparse.SUPPRESS, help="path to config.toml"
         )
         sp.set_defaults(func=fn)
         return sp
@@ -354,7 +417,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("status", cmd_status, "show the dashboard from a running supervisor")
     add("agents", cmd_agents, "list the agent sessions visible right now")
     add("interventions", cmd_interventions, "review recorded nudges").add_argument(
-        "-n", "--limit", type=int, default=20
+        "-n", "--limit", type=_positive, default=20, help="how many to show (default 20)"
     )
     demo = add("demo", cmd_demo, "replay synthetic drifting agents through the pipeline")
     demo.add_argument(
@@ -377,7 +440,7 @@ def build_parser() -> argparse.ArgumentParser:
         "check", cmd_check, "judge the most recent agents once and print verdicts (no nudges)"
     )
     check.add_argument(
-        "-n", "--limit", type=int, default=5, help="how many agents to judge (default 5)"
+        "-n", "--limit", type=_positive, default=5, help="how many agents to judge (default 5)"
     )
     check.add_argument(
         "--dry-run", action="store_true", help="show prompt sizes and cost; call no model"
@@ -400,9 +463,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
     try:
-        return int(args.func(cfg, args))
-    except BrokenPipeError:  # e.g. `drift-monitor agents | head`
-        sys.stderr.close()
+        rc = int(args.func(cfg, args))
+        sys.stdout.flush()  # surface a closed pipe here, not at interpreter exit
+        return rc
+    except BrokenPipeError:  # e.g. `drift-monitor agents | head -1`
+        # Point stdout at /dev/null so the flush at exit doesn't raise again
+        # (the recipe from the Python signal docs).
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
         return 0
 
 

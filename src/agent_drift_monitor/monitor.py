@@ -136,7 +136,7 @@ class Monitor:
         if not role and data.get("agentType") not in (None, "general-purpose"):
             role = data.get("agentType", "")
         if isinstance(role, str) and role.strip():
-            agent.role = transcript.truncate(role, 24)
+            agent.role = transcript.truncate(role, 40)
 
     def _reclassify(self, now: float) -> None:
         for agent in self.agents.values():

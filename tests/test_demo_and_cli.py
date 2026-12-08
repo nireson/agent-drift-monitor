@@ -24,11 +24,13 @@ def test_demo_flags_each_problem_agent(tmp_path: Path) -> None:
         "docs-site": Verdict.LOOPING,
         "crm-tools": Verdict.DONE,
         "weekly-report": Verdict.STUCK,
+        "auth-service": Verdict.DONE,  # explored widely, never flagged
     }
     nudged = [r["label"].split(":")[0] for r in read_interventions(engine.cfg.interventions_file)]
     assert nudged == ["billing-api", "docs-site", "weekly-report", "docs-site"]
     output = "\n".join(lines)
-    assert "drifting" in output and "nudged already" in output
+    assert "drifting" in output and "still drifting (nudged)" in output
+    assert "nothing new to judge" not in output and "t+  0s" not in output
     assert "back on task after flag" in output  # recorded nudges caused nothing
     assert "nudge #2, cooldown elapsed" in output
     assert "×3, failed each time" in output
@@ -47,7 +49,7 @@ def test_cli_demo_reports_judge_failures(tmp_path: Path, capsys) -> None:
     assert cli.main(["--config", str(conf), "demo", "--judge", "claude-cli", "--fast"]) == 1
     out = capsys.readouterr().out
     assert "judge failed" in out and "could not run" in out
-    assert out.count("judge failed") == 1  # four identical failures, one block
+    assert out.count("judge failed") == 1  # five identical failures, one block
     assert "Every judge call failed" in out
 
 

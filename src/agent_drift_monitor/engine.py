@@ -45,6 +45,9 @@ _Pending = tuple[Agent, str, str]
 #: A pending call plus (evaluation, error, seconds).
 _Raw = tuple[Agent, str, str, Evaluation | None, str | None, float]
 
+#: Longest wait between judge passes while every call keeps failing.
+MAX_BACKOFF = 600.0
+
 #: Only spend judge calls on agents that are working or went quiet mid-task.
 JUDGEABLE = frozenset({Status.ACTIVE, Status.STALLED})
 
@@ -128,6 +131,7 @@ class Engine:
         self._stop = False
         self.judging = 0  # judge calls in flight (background pass)
         self.judging_since = 0.0
+        self.backoff = 0.0  # extra wait after passes where every call failed
 
     # -- loop ------------------------------------------------------------
 
@@ -153,6 +157,8 @@ class Engine:
                 if inflight is not None and inflight.done():
                     results = self._apply(inflight.result())
                     inflight, self.judging = None, 0
+                    if (wait := self._next_backoff(results)) > self.cfg.eval_interval:
+                        next_eval = self.clock() + wait
                     if self.on_judgements:
                         self.on_judgements(results)
                 if inflight is None and started >= next_eval:
@@ -167,6 +173,19 @@ class Engine:
             time.sleep(max(0.0, self.cfg.poll_interval - (self.clock() - started)))
         runner.shutdown(wait=False, cancel_futures=True)
         log.info("stopped")
+
+    def _next_backoff(self, results: list[Judgement]) -> float:
+        """Back off while the judge is down: every call failing with one cause.
+
+        Doubles from ``eval_interval`` up to :data:`MAX_BACKOFF`, and resets on
+        the first pass with a success or a different error. Returns the wait.
+        """
+        errors = {r.error for r in results}
+        if results and len(errors) == 1 and None not in errors:
+            self.backoff = min(MAX_BACKOFF, max(self.cfg.eval_interval, self.backoff) * 2)
+        else:
+            self.backoff = 0.0
+        return self.backoff
 
     # -- judging ---------------------------------------------------------
 
@@ -223,7 +242,9 @@ class Engine:
     def _apply(self, raw: list[_Raw]) -> list[Judgement]:
         """Fold judge replies back into agent state (main thread)."""
         results: list[Judgement] = []
-        for agent, sig, prompt, ev, err, seconds in raw:
+        # as_completed order is nondeterministic. Act in label order so alerts,
+        # nudges and the interventions log come out the same on every run.
+        for agent, sig, prompt, ev, err, seconds in sorted(raw, key=lambda r: r[0].label):
             self._count(prompt, ev, err, seconds)
             if ev is None:
                 log.warning("judge failed for %s: %s", agent.label, err)
@@ -232,8 +253,6 @@ class Engine:
                 continue
             agent.eval_signature = sig
             results.append(self._act(agent, ev))
-        # as_completed order is nondeterministic; keep output stable
-        results.sort(key=lambda j: j.agent.label)
         return results
 
     def judge_pass(self, agents: list[Agent] | None = None) -> list[Judgement]:

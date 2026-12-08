@@ -8,6 +8,7 @@ verdict also has its own glyph and word.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import textwrap
@@ -18,7 +19,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:  # pragma: no cover
     from .engine import Judgement
 
-STATUS_GLYPH = {"active": "●", "stalled": "■", "idle": "○", "starting": "◌", "finished": "◆"}
+# Neutral shapes, distinct from the verdict glyphs, so a row never shows ◆ twice.
+STATUS_GLYPH = {"active": "●", "stalled": "■", "idle": "○", "starting": "◌", "finished": "·"}
 VERDICT_GLYPH = {
     "on_task": "✓",
     "drifting": "↗",
@@ -79,21 +81,75 @@ class Style:
         return self.sgr(text, _VERDICT_COLOR.get(verdict, "")) + " " * max(0, pad - len(text))
 
 
-def wrap(label: str, text: str, width: int, indent: int = 7) -> list[str]:
+# C0 and C1 control characters plus DEL, except tab and newline.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def sanitize(text: object) -> str:
+    """Make transcript or model text safe to print.
+
+    Tool results are untrusted (web pages, file contents), so they can carry
+    escape sequences that clear the screen, retitle the terminal or plant
+    hyperlinks. ESC and BEL become a visible ``␛``; other control characters
+    are dropped.
+    """
+    s = str(text)
+    if not _CONTROL.search(s):
+        return s
+    return _CONTROL.sub(lambda m: "␛" if m.group() in "\x1b\x07\x9b\x9d" else "", s)
+
+
+def plural(n: int, word: str, many: str | None = None) -> str:
+    """``1 call``, ``3 calls``."""
+    return f"{n} {word if n == 1 else (many or word + 's')}"
+
+
+def fit(text: str, width: int) -> str:
+    """Cut a label to ``width``, giving up its least specific parts first.
+
+    Labels look like ``project › role:sessionid`` or ``project:sessionid``.
+    The project prefix is shortened first (many agents share it), then the
+    session id is dropped, then what is left is cut in the middle.
+    """
+    text = sanitize(text)
+    if len(text) <= width:
+        return text
+    project, arrow, rest = text.partition(" › ")
+    if arrow:
+        room = width - len(rest) - 3
+        if room >= 6:
+            return project[: room - 1] + "…" + arrow + rest
+        return fit(rest, width)
+    head, sep, tail = text.rpartition(":")
+    if sep and len(tail) == 8 and len(head) <= width:
+        return head  # the session id is the least useful part when space is short
+    if width < 8:
+        return text[:width]
+    tail = (width - 1) * 3 // 5
+    return text[: width - 1 - tail] + "…" + text[-tail:]
+
+
+def wrap(
+    label: str, text: str, width: int, indent: int = 7, max_lines: int | None = None
+) -> list[str]:
     """``label`` then ``text`` wrapped with a hanging indent under the text."""
     head = " " * indent + f"{label:<7}"
-    return textwrap.wrap(
-        " ".join(text.split()),
+    lines = textwrap.wrap(
+        " ".join(sanitize(text).split()),
         width=max(40, width),
         initial_indent=head,
         subsequent_indent=" " * len(head),
         break_on_hyphens=False,
     ) or [head.rstrip()]
+    if max_lines and len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1][: max(40, width) - 1].rstrip() + "…"
+    return lines
 
 
 def shorten(text: str, width: int) -> str:
     """One line, cut on a word boundary with an ellipsis."""
-    return textwrap.shorten(" ".join(text.split()), width=max(20, width), placeholder="…")
+    return textwrap.shorten(" ".join(sanitize(text).split()), width=max(20, width), placeholder="…")
 
 
 def fmt_age(seconds: float) -> str:
@@ -139,9 +195,20 @@ def render_judgements(
     width = width or term_width()
     out: list[str] = []
     quiet: list[str] = []
+
+    def headline(v: str, name: str, note: str = "", styled: str = "", bold: bool = False) -> None:
+        """The verdict line. A note that would overflow goes on its own line."""
+        line = f"   {style.verdict(v, 11)} {style.bold(name) if bold else name}"
+        if not note:
+            out.append(line)
+        elif 15 + len(name) + 2 + len(note) <= width:
+            out.append(f"{line}  {styled or note}")
+        else:
+            out.extend([line, " " * 15 + (styled or note)])
+
     failures: dict[str, list[str]] = {}
     for r in results:
-        name = r.agent.label
+        name = sanitize(r.agent.label)
         if r.error:
             failures.setdefault(r.error, []).append(name)
             continue
@@ -151,8 +218,8 @@ def render_judgements(
         if r.recovered:
             # Say "after nudge" only when a nudge was actually typed into the
             # session; a recorded nudge can't have caused anything.
-            how = "after nudge" if r.nudge_delivered else "after flag"
-            out.append(f"   {style.verdict(v, 11)} {name}  {style.green('↩ back on task ' + how)}")
+            note = "↩ back on task " + ("after nudge" if r.nudge_delivered else "after flag")
+            headline(v, name, note, style.green(note))
             out.extend(wrap("why", ev.reasoning, width))
             continue
         if not ev.actionable:
@@ -166,18 +233,16 @@ def render_judgements(
         seen = evidence(r.agent, v) if show_evidence else ""
         if r.previous is ev.verdict and r.intervention is None and not r.below_threshold:
             # Same problem as last pass and the nudge is on cooldown: one line is enough.
-            note = (
-                "still " + v + ("; confirming" if r.held_for_confirmation else "; nudged already")
-            )
-            out.append(f"   {style.verdict(v, 11)} {name}  {style.dim(note)}")
+            note = f"still {v} " + ("(confirming)" if r.held_for_confirmation else "(nudged)")
+            headline(v, name, note, style.dim(note))
             if seen:
                 out.extend(wrap("saw", seen, width))
             continue
         if r.intervention and r.intervention.repeat:
             # Cooldown elapsed and it is still in trouble: a shorter repeat block.
             n = r.intervention.repeat + 1
-            note = f"nudge #{n}, cooldown elapsed"
-            out.append(f"   {style.verdict(v, 11)} {style.bold(name)}  {conf}  {style.dim(note)}")
+            note = f"{ev.confidence:.2f}  nudge #{n}, cooldown elapsed"
+            headline(v, name, note, f"{conf}  {style.dim(note[6:])}", bold=True)
             if seen:
                 out.extend(wrap("saw", seen, width))
             out.extend(wrap("nudge", r.intervention.nudge, width))
@@ -199,10 +264,12 @@ def render_judgements(
         else:
             out.append(style.dim("       (nudge held back: this agent was nudged recently)"))
     if quiet:
-        out.append(f"   {style.verdict('on_task', 11)} {style.dim(', '.join(quiet))}")
+        names = textwrap.wrap(", ".join(quiet), width=max(30, width - 15), break_on_hyphens=False)
+        out.append(f"   {style.verdict('on_task', 11)} {style.dim(names[0])}")
+        out.extend(" " * 15 + style.dim(x) for x in names[1:])
     for err, names in failures.items():
         # One block per distinct error: a missing model fails every call the same way.
-        who = names[0] if len(names) == 1 else f"{len(names)} agents"
+        who = names[0] if len(names) == 1 else plural(len(names), "agent")
         out.append(f"   {style.red('! judge failed')}  {who}")
         out.extend(wrap("error", err, width))
         if len(names) > 1:
@@ -238,36 +305,42 @@ def render_status(
         counts[s] = counts.get(s, 0) + 1
     summary = ", ".join(f"{v} {k}" for k, v in sorted(counts.items())) or "no agents"
     out = [
-        style.bold("drift-monitor") + f"  {len(agents)} agents ({summary})  ·  snapshot {age} ago"
+        style.bold("drift-monitor") + f"  {plural(len(agents), 'agent')} ({summary})",
+        style.dim(f"snapshot {age} ago"),
     ]
     stats = snap.get("judge_stats") or {}
     if stats:
-        line = f"judge {snap.get('judge', '?')}  ·  {stats.get('calls', 0)} calls"
+        line = (
+            f"judge {sanitize(snap.get('judge', '?'))}  ·  {plural(stats.get('calls', 0), 'call')}"
+        )
         if stats.get("errors"):
-            line += "  ·  " + style.red(
-                f"{stats['errors']} failed (last: {stats.get('last_error', '')})"
-            )
+            line += "  ·  " + style.red(f"{stats['errors']} failed")
         if snap.get("judging"):
-            line += f"  ·  judging {snap['judging']} agent(s) now"
+            line += f"  ·  judging {plural(snap['judging'], 'agent')} now"
             if since := snap.get("judging_since"):
                 line += f" ({fmt_age(now - since)})"
         out.append(style.dim(line) if not stats.get("errors") else line)
+        if stats.get("errors") and stats.get("last_error"):
+            out.append(style.red(f"last error: {shorten(stats['last_error'], width - 12)}"))
     if snap.get("unreadable_transcripts"):
-        out.append(style.dim(f"{snap['unreadable_transcripts']} unreadable transcript(s) hidden"))
+        n = snap["unreadable_transcripts"]
+        out.append(style.dim(f"{plural(n, 'unreadable transcript')} hidden"))
     out.append("")
     if not agents:
         out.append("  (no agents being tracked)")
-    label_w = max([len(a["label"]) for a in agents] + [20])
+    # glyph, label, status (8), when (10), verdict (~12)
+    label_w = min(max([len(a["label"]) for a in agents] + [20]), max(20, width - 38))
     text_w = width - 14
     for a in agents:
         ev = a.get("last_eval")
-        verdict = style.verdict(ev["verdict"]) if ev else style.dim("· not judged yet")
+        verdict = style.verdict(ev["verdict"]) if ev else style.dim("· not judged")
         status = _display_status(a)
         glyph = STATUS_GLYPH.get(status, "?")
-        idle = "" if status == "active" else f"idle {fmt_age(a['idle_seconds'])}"
-        out.append(f"  {glyph} {a['label']:<{label_w}}  {status:<8} {idle:<10} {verdict}")
+        when = "" if status == "active" else f"{fmt_age(a['idle_seconds'])} ago"
+        label = fit(a["label"], label_w)
+        out.append(f"  {glyph} {label:<{label_w}}  {status:<8} {when:<8} {verdict}")
         if verbose:
-            out.extend(wrap("goal", a["goal"], width))
+            out.extend(wrap("goal", a["goal"], width, max_lines=6))
         else:
             out.append(f"       {'goal':<7}{shorten(a['goal'], text_w)}")
         if ev and ev["verdict"] not in ("on_task", "done"):
@@ -296,14 +369,15 @@ def render_interventions(
     style = Style(color)
     width = width or term_width()
     now = now if now is not None else time.time()
-    label_w = max([len(r.get("label", "")) for r in rows] + [20])
-    out = [style.bold(f"{len(rows)} nudges") + style.dim("  (newest last)"), ""]
+    label_w = min(max([len(r.get("label", "")) for r in rows] + [12]), max(12, width - 47))
+    out = [style.bold(plural(len(rows), "nudge")) + style.dim("  (newest last)"), ""]
     for r in rows:
         where = "sent to tmux" if r.get("delivered") else "recorded"
         if r.get("repeat"):
             where += f" (repeat #{r['repeat'] + 1})"
+        label = fit(r.get("label", ""), label_w)
         out.append(
-            f"  {fmt_age(now - r.get('at', now)):>5} ago  {r.get('label', ''):<{label_w}}  "
+            f"  {fmt_age(now - r.get('at', now)):>5} ago  {label:<{label_w}}  "
             f"{style.verdict(r.get('verdict', ''), 11)} {style.dim(where)}"
         )
         if verbose:
