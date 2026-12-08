@@ -22,6 +22,7 @@ exact matches, false alarms and missed flags.
 from __future__ import annotations
 
 import tempfile
+import textwrap
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from .dashboard import (
     render_judgements,
     render_status,
     rule,
+    shorten,
     term_width,
     use_color,
 )
@@ -326,8 +328,10 @@ def _run(
 
     style = Style(use_color())
     width = term_width()
-    out(style.bold("drift-monitor demo") + "  4 synthetic agents, 30 simulated seconds per tick")
-    out(style.dim(f"judge: {_judge_note(judge, cfg)}") + "\n")
+    out(style.bold("drift-monitor demo") + "  4 synthetic agents, 30 simulated s per tick")
+    for note in _judge_note(judge, cfg):
+        out(style.dim(shorten(note, width)))
+    out("")
     ticks = max(len(s.steps) for s in scripts) + 2  # two quiet ticks to show stalls
     first_flag: int | None = None
     flagged: dict[str, str] = {}
@@ -359,6 +363,12 @@ def _run(
                 expected = truth.judge(build_prompt(r.agent, clock.now))
                 if expected:
                     score.add(expected.verdict, r.evaluation.verdict)
+        if results and engine.stats.errors == engine.stats.calls:
+            # Every call so far failed (wrong model, server down): more ticks
+            # would only print the same error again.
+            out(style.red("\nEvery judge call failed, so the demo stopped here."))
+            out(f"Check the judge with: drift-monitor doctor   ({engine.stats.last_error})")
+            return engine
         if delay:
             time.sleep(delay)
 
@@ -369,14 +379,19 @@ def _run(
     rows = read_interventions(cfg.interventions_file)
     out("\n" + rule("NUDGES RECORDED  (drift-monitor interventions)", style, width))
     out(render_interventions(rows, now=clock.now, color=style.color, width=width))
-    summary = _summary(engine, judge, first_flag, flagged, recovered, len(rows), style, score)
-    out("\n" + "\n".join(summary))
-    out(
-        style.dim(
-            "\nIn real use: `drift-monitor watch` prints these verdict lines live,\n"
-            "and `drift-monitor status` shows the dashboard."
-        )
+    summary = _summary(
+        engine, judge, first_flag, flagged, recovered, len(rows), style, score, width
     )
+    out("\n" + "\n".join(summary))
+    footer = (
+        "The agents are synthetic and follow a fixed script, so billing-api's return "
+        "to the task is scripted; nudges are recorded, not typed into the agents. "
+        "In real use `drift-monitor watch` prints these verdict lines live, and "
+        "`drift-monitor status` shows the dashboard."
+    )
+    out("")
+    for line in textwrap.wrap(footer, width=max(40, width)):
+        out(style.dim(line))
     return engine
 
 
@@ -405,13 +420,16 @@ class Score:
         )
 
 
-def _judge_note(judge: Judge, cfg: Config) -> str:
+def _judge_note(judge: Judge, cfg: Config) -> list[str]:
     if judge.name == "scripted":
-        return "scripted (canned verdicts, offline, $0). Try --judge ollama for a real model."
+        return [
+            "judge: scripted (canned verdicts, offline, $0)",
+            "try --judge ollama to have a real local model judge the same agents",
+        ]
     model = getattr(judge, "model", cfg.judge_model)
     if base := getattr(judge, "base_url", None):
-        return f"OpenAI-compatible endpoint {base}, model {model}"
-    return f"{judge.name}, model {model}"
+        return [f"judge: {model} via {base}"]
+    return [f"judge: {judge.name}, model {model}"]
 
 
 def _summary(
@@ -423,35 +441,46 @@ def _summary(
     nudges: int,
     style: Style,
     score: Score | None = None,
+    width: int | None = None,
 ) -> list[str]:
+    """The closing box. Each fact is wrapped to fit the terminal."""
     st = engine.stats
+    width = width or term_width()
     kinds = ", ".join(f"{name} {v}" for name, v in flagged.items())
-    lines = [
+    calls = f"{st.calls} judge calls" + (f" ({st.errors} failed)" if st.errors else "")
+    if judge.name != "scripted" and st.calls:
+        calls += f" · {st.seconds / st.calls:.1f}s/call"
+    facts = [
         f"{len(engine.monitor.watched_agents())} agents watched · {len(flagged)} flagged"
-        + (f" ({kinds})" if kinds else ""),
+        + (f": {kinds}" if kinds else ""),
         (
             f"first flag at t+{int(first_flag * TICK_SECONDS)}s"
             if first_flag is not None
             else "no agent flagged"
         )
         + f" · {nudges} nudges recorded"
-        + (f" · {len(recovered)} back on task after a nudge" if recovered else ""),
-        f"{st.calls} judge calls"
-        + (f" ({st.errors} failed)" if st.errors else "")
-        + f" · ~{st.est_tokens_in:,} input tokens"
-        + f" · {cost_line(judge, st)}",
+        + (f" · {len(recovered)} back on task after a flag" if recovered else ""),
+        f"{calls} · ~{st.est_tokens_in:,} input tokens",
+        cost_line(judge, st),
     ]
-    if judge.name != "scripted" and st.calls:
-        lines[-1] += f" · {st.seconds / st.calls:.1f}s/call"
     if score and score.total:
-        lines.append(score.line())
-    inner = max(len(x) for x in lines)
+        facts.append(score.line())
+    failed = f"({st.errors} failed)"
+    if width < 50:  # too narrow for a box: plain lines
+        return [style.bold("summary")] + [
+            f.replace(failed, style.red(failed)) if st.errors else f for f in facts
+        ]
+    inner = min(max(len(f) for f in facts), width - 4)
+    rows: list[str] = []
+    for fact in facts:
+        rows += textwrap.wrap(fact, width=inner, subsequent_indent="  ", break_on_hyphens=False)
+    inner = max(len(r) for r in rows)
     box = ["╭" + "─" * (inner + 2) + "╮"]
-    box += [f"│ {x:<{inner}} │" for x in lines]
+    for r in rows:
+        line = f"│ {r:<{inner}} │"
+        box.append(line.replace(failed, style.red(failed)) if st.errors else line)
     box.append("╰" + "─" * (inner + 2) + "╯")
-    if st.errors:
-        box[3] = box[3].replace(f"({st.errors} failed)", style.red(f"({st.errors} failed)"))
-    return [style.bold(b) if i in (0, len(box) - 1) else b for i, b in enumerate(box)]
+    return box
 
 
 def _no_sender(title: str, message: str) -> None:

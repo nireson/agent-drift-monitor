@@ -110,8 +110,13 @@ def rule(title: str, style: Style, width: int) -> str:
     return style.dim(f"── {title} ".ljust(width, "─"))
 
 
-def evidence(agent: Any, n: int = 2) -> str:
-    """The last few tool calls, which is what a flag is usually about."""
+def evidence(agent: Any, verdict: str = "", n: int = 2) -> str:
+    """What a flag is about: the repeated failing call for a loop, else the last calls."""
+    if verdict == "looping":
+        from .signals import repeated_failure
+
+        if rep := repeated_failure(agent.recent):
+            return f"{rep[0]}  ×{rep[1]}, failed each time"
     calls = [e.summary for e in agent.recent if e.kind == "tool_use"][-n:]
     return " · ".join(calls)
 
@@ -124,24 +129,30 @@ def render_judgements(
     style: Style,
     width: int | None = None,
     show_evidence: bool = True,
+    suggest: bool = False,
 ) -> list[str]:
-    """Lines for one judge pass. Quiet agents are folded into one line."""
+    """Lines for one judge pass. Quiet agents are folded into one line.
+
+    ``suggest`` shows the judge's nudge even though nothing was recorded or
+    sent (``drift-monitor check``).
+    """
     width = width or term_width()
     out: list[str] = []
     quiet: list[str] = []
+    failures: dict[str, list[str]] = {}
     for r in results:
         name = r.agent.label
         if r.error:
-            out.append(f"   {style.red('! judge failed')}  {name}")
-            out.extend(wrap("error", r.error, width))
+            failures.setdefault(r.error, []).append(name)
             continue
         ev = r.evaluation
         assert ev is not None
         v = ev.verdict.value
         if r.recovered:
-            out.append(
-                f"   {style.verdict(v, 11)} {name}  {style.green('↩ back on task after nudge')}"
-            )
+            # Say "after nudge" only when a nudge was actually typed into the
+            # session; a recorded nudge can't have caused anything.
+            how = "after nudge" if r.nudge_delivered else "after flag"
+            out.append(f"   {style.verdict(v, 11)} {name}  {style.green('↩ back on task ' + how)}")
             out.extend(wrap("why", ev.reasoning, width))
             continue
         if not ev.actionable:
@@ -152,23 +163,35 @@ def render_judgements(
                 quiet.append(name.split(":")[0])
             continue
         conf = style.dim(f"{ev.confidence:.2f}")
+        seen = evidence(r.agent, v) if show_evidence else ""
         if r.previous is ev.verdict and r.intervention is None and not r.below_threshold:
             # Same problem as last pass and the nudge is on cooldown: one line is enough.
             note = (
                 "still " + v + ("; confirming" if r.held_for_confirmation else "; nudged already")
             )
             out.append(f"   {style.verdict(v, 11)} {name}  {style.dim(note)}")
-            if show_evidence and (seen := evidence(r.agent)):
+            if seen:
                 out.extend(wrap("saw", seen, width))
             continue
+        if r.intervention and r.intervention.repeat:
+            # Cooldown elapsed and it is still in trouble: a shorter repeat block.
+            n = r.intervention.repeat + 1
+            note = f"nudge #{n}, cooldown elapsed"
+            out.append(f"   {style.verdict(v, 11)} {style.bold(name)}  {conf}  {style.dim(note)}")
+            if seen:
+                out.extend(wrap("saw", seen, width))
+            out.extend(wrap("nudge", r.intervention.nudge, width))
+            continue
         out.append(f"   {style.verdict(v, 11)} {style.bold(name)}  {conf}")
-        if show_evidence and (seen := evidence(r.agent)):
+        if seen:
             out.extend(wrap("saw", seen, width))
         out.extend(wrap("why", ev.reasoning, width))
         if r.relabelled:
             out.extend(wrap("note", f"judge said stuck; relabelled ({r.relabelled})", width))
         if r.intervention:
             out.extend(wrap("nudge", r.intervention.nudge, width))
+        elif suggest and ev.nudge:
+            out.extend(wrap("nudge", ev.nudge + " (not sent)", width))
         elif r.held_for_confirmation:
             out.append(style.dim("       (held: waiting for a second actionable verdict)"))
         elif r.below_threshold:
@@ -177,6 +200,13 @@ def render_judgements(
             out.append(style.dim("       (nudge held back: this agent was nudged recently)"))
     if quiet:
         out.append(f"   {style.verdict('on_task', 11)} {style.dim(', '.join(quiet))}")
+    for err, names in failures.items():
+        # One block per distinct error: a missing model fails every call the same way.
+        who = names[0] if len(names) == 1 else f"{len(names)} agents"
+        out.append(f"   {style.red('! judge failed')}  {who}")
+        out.extend(wrap("error", err, width))
+        if len(names) > 1:
+            out.extend(wrap("agents", ", ".join(names), width))
     return out
 
 
@@ -217,6 +247,10 @@ def render_status(
             line += "  ·  " + style.red(
                 f"{stats['errors']} failed (last: {stats.get('last_error', '')})"
             )
+        if snap.get("judging"):
+            line += f"  ·  judging {snap['judging']} agent(s) now"
+            if since := snap.get("judging_since"):
+                line += f" ({fmt_age(now - since)})"
         out.append(style.dim(line) if not stats.get("errors") else line)
     if snap.get("unreadable_transcripts"):
         out.append(style.dim(f"{snap['unreadable_transcripts']} unreadable transcript(s) hidden"))
@@ -266,6 +300,8 @@ def render_interventions(
     out = [style.bold(f"{len(rows)} nudges") + style.dim("  (newest last)"), ""]
     for r in rows:
         where = "sent to tmux" if r.get("delivered") else "recorded"
+        if r.get("repeat"):
+            where += f" (repeat #{r['repeat'] + 1})"
         out.append(
             f"  {fmt_age(now - r.get('at', now)):>5} ago  {r.get('label', ''):<{label_w}}  "
             f"{style.verdict(r.get('verdict', ''), 11)} {style.dim(where)}"
