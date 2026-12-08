@@ -86,7 +86,7 @@ Full list: [docs/limitations.md](docs/limitations.md).
 
 ## Want this for your team?
 
-A team supplies where its agents' logs live, what "on task" means for each job, and where nudges should go; [docs/adapting.md](docs/adapting.md) shows the reader step using the SWE-agent reader as the worked example. I set up this kind of supervision through [Tidemill](https://tidemillworks.com).
+A team supplies where its agents' logs live, what "on task" means for each job, and where nudges should go; [docs/adapting.md](docs/adapting.md) shows the reader step using the SWE-agent reader as the worked example. I set up this kind of supervision through [Tidemill](https://tidemillworks.com), or you can hire me on [Upwork](https://www.upwork.com/freelancers/~013b6b47ed435118a5).
 
 ## License
 
