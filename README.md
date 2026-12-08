@@ -12,7 +12,7 @@ TODO: record docs/demo.gif.
 -->
 <!-- ![drift-monitor demo: four synthetic agents, three get flagged](docs/demo.gif) -->
 
-<!-- TODO after publishing: add the real Actions badge, e.g. ![CI](https://github.com/<owner>/agent-drift-monitor/actions/workflows/ci.yml/badge.svg) -->
+![CI](https://github.com/nireson/agent-drift-monitor/actions/workflows/ci.yml/badge.svg)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -75,7 +75,7 @@ Configuration is optional. Copy [`config.example.toml`](config.example.toml) to 
 ### Tests and lint
 
 ```bash
-uv run pytest            # 72 tests, no network; LLM calls are faked
+uv run pytest            # no network; LLM calls are faked (one test skips without the `api` extra)
 uv run ruff check . && uv run ruff format --check .
 ```
 
@@ -118,6 +118,7 @@ The judge never supervises itself: CLI judge calls run with no tools and no sess
 - **Goals come from the first prompt.** If you steer an agent to a new task mid-session, the monitor still judges against the original ask and may call the new work drift.
 - **The judge can be wrong.** A small model looking at a 30-event window will sometimes misread exploration as drift. That's why the default only records nudges, verdicts below `min_confidence` are ignored, and the prompt tells the judge to answer `unclear` rather than guess.
 - **Steering only works in tmux.** There is no safe way to type into an arbitrary terminal or a headless `claude -p` run, so outside tmux a nudge is something you read and paste yourself.
+- **The `anthropic` judge is tested against request shape only.** Its unit tests check the Messages API payload with a fake client; it has not yet been exercised against the live API in CI. The `claude-cli` judge and the offline scripted judge are the paths I use day to day.
 - **In-process sub-agents** that log into their parent's transcript are folded into the parent. Sub-agents with their own transcript file are tracked separately.
 - **Cost scales with activity, not time.** An idle fleet costs nothing, but a busy one costs one small-model call per agent per `eval_interval` (90 s by default).
 

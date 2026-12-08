@@ -35,6 +35,10 @@ api = ["anthropic>=2.18,<3"]
 [project.scripts]
 drift-monitor = "agent_drift_monitor.cli:main"
 
+[project.urls]
+Repository = "https://github.com/nireson/agent-drift-monitor"
+Issues = "https://github.com/nireson/agent-drift-monitor/issues"
+
 [dependency-groups]
 dev = [
     "pytest==8.4.2",

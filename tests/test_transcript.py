@@ -72,6 +72,6 @@ def test_prompt_text_ignores_tool_results_and_wrappers() -> None:
 def test_truncate_and_timestamps() -> None:
     assert transcript.truncate("a   b\n c") == "a b c"
     assert len(transcript.truncate("x" * 500, 50)) == 50
-    assert transcript.parse_timestamp("2027-01-15T08:00:00Z") == 1_800_000_000.0
+    assert transcript.parse_timestamp("2026-01-15T08:00:00Z") == 1_768_464_000.0
     assert transcript.parse_timestamp("nonsense") == 0.0
     assert transcript.parse_timestamp(None) == 0.0

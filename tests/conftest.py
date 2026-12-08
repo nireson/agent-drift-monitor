@@ -9,7 +9,7 @@ import pytest
 from agent_drift_monitor.config import Config
 from agent_drift_monitor.synthetic import TranscriptWriter
 
-T0 = 1_800_000_000.0
+T0 = 1_768_464_000.0
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

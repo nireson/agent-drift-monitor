@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -43,7 +44,7 @@ def test_cli_status_without_snapshot(capsys: pytest.CaptureFixture[str]) -> None
 
 def test_cli_agents_and_interventions(writer_factory, capsys: pytest.CaptureFixture[str]) -> None:
     w = writer_factory("/home/dev/projects/site")
-    w.user("Ship the landing page", 1_800_000_000.0)
+    w.user("Ship the landing page", time.time())  # the CLI reads the real clock
     assert cli.main(["agents"]) == 0
     out = capsys.readouterr().out
     assert "site:" in out and "Ship the landing page" in out
