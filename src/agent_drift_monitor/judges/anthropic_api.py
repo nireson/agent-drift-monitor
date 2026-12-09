@@ -22,12 +22,25 @@ from .prompt import SYSTEM_PROMPT, VERDICT_SCHEMA, parse_verdict
 
 log = logging.getLogger(__name__)
 
-NO_CREDENTIALS = "no Anthropic credentials: set ANTHROPIC_API_KEY or run 'ant auth login'"
+NO_CREDENTIALS = (
+    "no Anthropic credentials: set ANTHROPIC_API_KEY or run 'ant auth login' "
+    "(your sign-in may have expired)"
+)
+
+# Matched by class name so this module never needs the SDK at import time, and so a move of the
+# SDK's private WorkloadIdentityError module (raised when an 'ant auth login' session
+# can't be refreshed) cannot break the match.
+_CREDENTIAL_ERROR_NAMES = {
+    "AuthenticationError",  # 401
+    "PermissionDeniedError",  # 403
+    "CredentialsError",  # missing or corrupt profile or credentials file
+    "WorkloadIdentityError",  # expired or revoked login: the token refresh failed
+}
 
 
 def _is_credential_error(exc: Exception) -> bool:
-    """True for the SDK's 'no credentials' and 'credentials rejected' errors."""
-    if type(exc).__name__ == "AuthenticationError":
+    """True for the SDK's 'no credentials', 'credentials rejected' and 'login expired' errors."""
+    if any(c.__name__ in _CREDENTIAL_ERROR_NAMES for c in type(exc).__mro__):
         return True
     # With nothing configured the SDK raises a bare TypeError at request time.
     return isinstance(exc, TypeError) and "authentication method" in str(exc)
@@ -51,13 +64,21 @@ class AnthropicJudge:
                 raise RuntimeError(
                     "the anthropic judge needs the SDK: pip install 'agent-drift-monitor[api]'"
                 ) from exc
+            kw: dict[str, Any] = {"timeout": timeout}
             if api_key_env:  # explicitly configured: use that variable instead of the chain
                 key = os.environ.get(api_key_env)
                 if not key:
                     raise JudgeError(f"${api_key_env} is not set ({NO_CREDENTIALS})")
-                client = anthropic.Anthropic(api_key=key, timeout=timeout)
-            else:
-                client = anthropic.Anthropic(timeout=timeout)
+                kw["api_key"] = key
+            try:
+                client = anthropic.Anthropic(**kw)
+            except Exception as exc:
+                # A configured but missing or corrupt profile fails here. The SDK's message names
+                # the credentials file, so it is not passed on.
+                if _is_credential_error(exc):
+                    log.warning("anthropic client could not be built: %s", type(exc).__name__)
+                    raise JudgeError(NO_CREDENTIALS) from exc
+                raise
         self.client = client
 
     def request(self, prompt: str) -> dict[str, Any]:

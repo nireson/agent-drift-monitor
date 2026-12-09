@@ -199,6 +199,54 @@ def test_anthropic_judge_missing_credentials_message() -> None:
         AnthropicJudge("m", client=fake_client(error=TypeError("bad arg"))).judge("p")
 
 
+SECRET_PATH = "/home/someone/.config/anthropic/credentials/work-profile.json"
+
+
+def _sdk_errors() -> list[Exception]:
+    anthropic = pytest.importorskip("anthropic")
+    from anthropic.lib.credentials._workload import WorkloadIdentityError
+
+    return [
+        anthropic.CredentialsError(f"Credentials file not found at {SECRET_PATH} (profile 'work')"),
+        WorkloadIdentityError("user_oauth refresh failed (HTTP 400): refresh token expired"),
+    ]
+
+
+def test_sdk_credential_errors_get_the_friendly_message_and_log_no_path(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    for exc in _sdk_errors():
+        caplog.clear()
+        with caplog.at_level("DEBUG"), pytest.raises(JudgeError, match="ant auth login") as ei:
+            AnthropicJudge("m", client=fake_client(error=exc)).judge("p")
+        assert SECRET_PATH not in str(ei.value) and "work-profile" not in str(ei.value)
+        assert SECRET_PATH not in caplog.text and "work-profile" not in caplog.text
+
+
+def test_permission_denied_is_a_credential_problem() -> None:
+    exc = type("PermissionDeniedError", (Exception,), {})("403 forbidden")
+    with pytest.raises(JudgeError, match="ant auth login"):
+        AnthropicJudge("m", client=fake_client(error=exc)).judge("p")
+
+
+def test_client_construction_failure_is_a_friendly_judge_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    anthropic = pytest.importorskip("anthropic")
+
+    def boom(**kw: Any) -> None:
+        raise anthropic.CredentialsError(f"Config file not found at {SECRET_PATH} (profile 'work')")
+
+    monkeypatch.setattr(anthropic, "Anthropic", boom)
+    with pytest.raises(JudgeError, match="ant auth login") as ei:
+        AnthropicJudge("m")
+    assert SECRET_PATH not in str(ei.value)
+    cfg = Config()
+    cfg.judge = "anthropic"
+    with pytest.raises(JudgeError, match="ant auth login"):
+        make_judge(cfg)
+
+
 def test_anthropic_client_built_without_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     anthropic = pytest.importorskip("anthropic")
     seen: list[dict[str, Any]] = []
