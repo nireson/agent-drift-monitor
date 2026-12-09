@@ -1,7 +1,9 @@
 """Judge via the Anthropic Messages API (``pip install 'agent-drift-monitor[api]'``).
 
-Credentials are resolved by the SDK as usual: ``ANTHROPIC_API_KEY``, or a
-profile from ``ant auth login``.
+Credentials are resolved by the SDK's own chain: ``ANTHROPIC_API_KEY``, or a
+profile from ``ant auth login``. This module passes no key. The one exception
+is ``judge_api_key_env`` in the config: if you name a different environment
+variable there, its value is passed as the key.
 
 The reply is constrained to :data:`VERDICT_SCHEMA` with structured outputs, and
 effort is set low: this is a short classification call that runs often, so it
@@ -11,6 +13,7 @@ should be cheap and fast.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from ..models import Evaluation
@@ -19,11 +22,27 @@ from .prompt import SYSTEM_PROMPT, VERDICT_SCHEMA, parse_verdict
 
 log = logging.getLogger(__name__)
 
+NO_CREDENTIALS = "no Anthropic credentials: set ANTHROPIC_API_KEY or run 'ant auth login'"
+
+
+def _is_credential_error(exc: Exception) -> bool:
+    """True for the SDK's 'no credentials' and 'credentials rejected' errors."""
+    if type(exc).__name__ == "AuthenticationError":
+        return True
+    # With nothing configured the SDK raises a bare TypeError at request time.
+    return isinstance(exc, TypeError) and "authentication method" in str(exc)
+
 
 class AnthropicJudge:
     name = "anthropic"
 
-    def __init__(self, model: str, timeout: float = 60.0, client: Any | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        timeout: float = 60.0,
+        client: Any | None = None,
+        api_key_env: str = "",
+    ) -> None:
         self.model = model
         if client is None:
             try:
@@ -32,7 +51,13 @@ class AnthropicJudge:
                 raise RuntimeError(
                     "the anthropic judge needs the SDK: pip install 'agent-drift-monitor[api]'"
                 ) from exc
-            client = anthropic.Anthropic(timeout=timeout)
+            if api_key_env:  # explicitly configured: use that variable instead of the chain
+                key = os.environ.get(api_key_env)
+                if not key:
+                    raise JudgeError(f"${api_key_env} is not set ({NO_CREDENTIALS})")
+                client = anthropic.Anthropic(api_key=key, timeout=timeout)
+            else:
+                client = anthropic.Anthropic(timeout=timeout)
         self.client = client
 
     def request(self, prompt: str) -> dict[str, Any]:
@@ -51,6 +76,9 @@ class AnthropicJudge:
         try:
             response = self.client.messages.create(**self.request(prompt))
         except Exception as exc:  # network, auth, rate limit: report it, retry next pass
+            if _is_credential_error(exc):
+                log.warning("anthropic judge has no usable credentials: %s", type(exc).__name__)
+                raise JudgeError(NO_CREDENTIALS) from exc
             log.warning("anthropic judge request failed: %s: %s", type(exc).__name__, exc)
             raise JudgeError(f"API request failed: {type(exc).__name__}") from exc
         if getattr(response, "stop_reason", None) == "refusal":

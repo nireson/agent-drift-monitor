@@ -25,7 +25,9 @@ def make_judge(cfg: Config, model: str | None = None) -> Judge:
     model = model or cfg.judge_model
     if cfg.judge == "anthropic":
         try:
-            return AnthropicJudge(model=model, timeout=cfg.judge_timeout)
+            return AnthropicJudge(
+                model=model, timeout=cfg.judge_timeout, api_key_env=cfg.judge_api_key_env
+            )
         except RuntimeError as exc:
             raise JudgeError(str(exc)) from exc
     if cfg.judge == "openai":

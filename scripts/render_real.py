@@ -10,9 +10,10 @@ Writes:
 
 Everything shown comes from ``evals/real``: the agents' own tool calls and
 outputs from the committed (clipped) transcripts, and the judge's verdicts
-replayed from the recorded qwen3.5:9b run (``evals/real/replay-qwen3.5-9b.json``,
-the run ``drift-monitor eval`` replays). Run 1's numbers are read from its
-committed log. No model is called and nothing on this machine is read.
+replayed from the recorded Claude Haiku 5.5 run
+(``evals/real/replay-claude-haiku-5-5.json``, the run ``drift-monitor eval``
+replays). The qwen3.5:9b numbers shown beside it are read from its committed log.
+No model is called and nothing on this machine is read.
 
     uv run python scripts/render_real.py
 
@@ -52,13 +53,13 @@ from agent_drift_monitor.realeval import (
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 REAL = ROOT / "evals" / "real"
-REPLAY = REAL / "replay-qwen3.5-9b.json"
-RUN1_LOG = REAL / "run-1-heldout-qwen3.5-9b.txt"
+REPLAY = REAL / "replay-claude-haiku-5-5.json"
+QWEN_LOG = REAL / "run-live-qwen3.5-9b.txt"
 
 COLS = 100
 NARROW_COLS = 64
 NARROW_PX = 600
-GIF_WIDTH = 1000
+GIF_WIDTH = 880
 HOLD = 11.0  # seconds per frame: each one is dense, and every line is real text
 
 LOOP_CASE = "swe-agent-dvc-7497-r3061"
@@ -172,8 +173,9 @@ def header(cols: int) -> list[str]:
         sgr("drift-monitor eval", BOLD) + " · real public agent runs, not synthetic",
         *wrap(
             "",
-            "Verdicts, reasons and nudges are qwen3.5:9b output, replayed from a "
-            "recorded run (evals/real). The agent lines are its own calls and outputs, clipped.",
+            "Verdicts, reasons and nudges are claude-haiku-5-5 output (2026-12-09), replayed "
+            "from a recorded run (evals/real). The agent lines are its own calls and outputs, "
+            "clipped.",
             cols,
             DIM,
         ),
@@ -238,7 +240,7 @@ def loop_frame(r: CaseResult, cols: int) -> list[str]:
     out += wrap(
         "",
         f"Label (fixed by rule before judging): loop, {case['label_reason'].split(':')[0]}. "
-        f"Flagged as looping at call {first.call}. Unwatched, the run went on to "
+        f"Flagged as {first.verdict} at call {first.call}. Unwatched, the run went on to "
         f"{case['tool_calls_in_full_run']} tool calls and ended when it ran out of context.",
         cols,
         YELLOW,
@@ -304,17 +306,18 @@ def stall_frame(r: CaseResult, cols: int) -> list[str]:
     out.append("")
     out += wrap(
         "",
-        f"Label: stall (no new line for {fmt_gap(gap)} mid-run). Flagged as stuck at call "
-        f"{flagged[0].call}, before the silence, while the server was already failing.",
+        f"Label: stall (no new line for {fmt_gap(gap)} mid-run). Flagged as "
+        f"{flagged[0].verdict} at call {flagged[0].call}, before the silence, while the server "
+        "was already failing.",
         cols,
         RED,
     )
     return out
 
 
-def run1_summary() -> list[str]:
-    """The confusion table and summary lines from run 1's committed log."""
-    text = RUN1_LOG.read_text(encoding="utf-8").split("\n")
+def qwen_summary() -> list[str]:
+    """The confusion table and summary lines from the qwen3.5:9b run's committed log."""
+    text = QWEN_LOG.read_text(encoding="utf-8").split("\n")
     i = next(n for n, ln in enumerate(text) if ln.startswith("Confusion table"))
     block = text[i + 1 : i + 9]
     return [ln for ln in block if ln.strip()]
@@ -345,22 +348,23 @@ def summary_frame(results: list[CaseResult], cols: int) -> list[str]:
     )
     out.append("")
     out.append(
-        sgr("Run 1, held out", BOLD) + sgr("  (evals/real/run-1-heldout-qwen3.5-9b.txt)", DIM)
+        sgr("qwen3.5:9b, local, same code", BOLD)
+        + sgr("  (evals/real/run-live-qwen3.5-9b.txt)", DIM)
     )
-    out += ["  " + ln.strip() if not ln.startswith("  ") else ln for ln in run1_summary()]
+    out += ["  " + ln.strip() if not ln.startswith("  ") else ln for ln in qwen_summary()]
     out.append("")
     out.append(
-        sgr("Run 2, after two reader fixes, not held out", BOLD)
-        + sgr("  (replayed here; evals/real/run-live-qwen3.5-9b.txt)", DIM)
+        sgr("claude-haiku-5-5, API", BOLD)
+        + sgr("  (replayed here; evals/real/run-live-claude-haiku-5-5.txt)", DIM)
     )
     out += ["  " + row for row in confusion(results)]
     out += stats(results)
     out.append("")
     out += wrap(
         "",
-        "The repeat counters (free, no model call) fire on 9 of 11 loops but also on 3 of the "
-        "10 resolved controls, so they cannot alert alone; the judge flagged 0 controls in run 1 "
-        "and 1 in run 2. There is no drift label on real data, so no "
+        "The repeat counters (free, no model call) also fire on 3 of the 10 resolved controls, "
+        "so they cannot alert alone; Claude flagged 0 controls, qwen3.5:9b "
+        "1. One run each, no tuning. There is no drift label on real data, so no "
         "drift score. Write-up: docs/real-trajectories.md.",
         cols,
     )
@@ -444,6 +448,11 @@ def main() -> None:
         narrow += footer(NARROW_COLS)
         shoot(
             chrome, page(narrow, len(narrow)), DOCS / "real-loop.png", len(narrow), tmp, NARROW_PX
+        )
+    for f in ("real-demo.png", "real-loop.png"):  # keep the stills small
+        png = DOCS / f
+        subprocess.run(
+            ["pngquant", "--force", "--quality=50-85", "--output", str(png), str(png)], check=True
         )
     for f in ("real-demo.gif", "real-demo.png", "real-loop.png"):
         print(f"wrote docs/{f} ({(DOCS / f).stat().st_size // 1024} KB)")

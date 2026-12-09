@@ -175,7 +175,12 @@ def test_replay_covers_every_prompt_and_reproduces_the_live_log() -> None:
 def test_eval_cli_runs_offline_from_the_replay(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["eval", "--dir", str(REAL_DIR)]) == 0
     text = capsys.readouterr().out
-    assert "replayed qwen3.5:9b verdicts" in text and "Confusion table" in text
+    assert "replayed claude-haiku-5-5 verdicts" in text and "Confusion table" in text
+
+
+def test_eval_cli_replays_the_qwen_recording_too(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["eval", "--dir", str(REAL_DIR), "--replay-file", str(REPLAY)]) == 0
+    assert "replayed qwen3.5:9b verdicts" in capsys.readouterr().out
 
 
 def test_eval_cli_check_labels_and_missing_dir(

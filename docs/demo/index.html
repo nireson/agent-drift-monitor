@@ -57,12 +57,15 @@ li{grid-template-columns:2.4em 1fr}li.fold,li.gap{padding-left:8px}}
 <div class="kicker">Agent drift monitor &middot; demo</div>
 <h1>Example run reports</h1>
 <p class="lede">Three real, public coding-agent runs, each checked by the monitor with a
-small local model. Open one to see the steps, the step where it was flagged, and why.</p>
-<ol class="idx"><li><a href="swe-agent-dvc-7497-r3061.html">swe-agent-dvc-7497-r3061</a><p>A coding agent repeats one mistyped command. <b>Flagged as looping at step 7 of 40 shown (398 in the full run).</b></p><small>SWE-agent-trajectories, CC-BY-4.0</small></li><li><a href="swe-smith-dvc-pr4613-r708.html">swe-smith-dvc-pr4613-r708</a><p>The same failure with a different agent and dataset. <b>Flagged as looping at step 14 of 40 shown (88 in the full run).</b></p><small>SWE-smith Trajectories, MIT</small></li><li><a href="weave-agent-tictactoe-r65.html">weave-agent-tictactoe-r65</a><p>An agent goes quiet for hours; the only run here with real timestamps. <b>Flagged as stuck at step 7 of 38 shown (234 in the full run).</b></p><small>weave-agent-traces-2025-11-05, CC0-1.0</small></li></ol>
+small Claude model (claude-haiku-5-5, recorded 2026-12-09).
+Open one to see the steps, the step where it was flagged, and why.</p>
+<ol class="idx"><li><a href="swe-agent-dvc-7497-r3061.html">swe-agent-dvc-7497-r3061</a><p>A coding agent repeats one mistyped command. <b>Flagged as looping at step 7 of 40 shown (398 in the full run).</b></p><small>SWE-agent-trajectories, CC-BY-4.0</small></li><li><a href="swe-smith-dvc-pr4613-r708.html">swe-smith-dvc-pr4613-r708</a><p>The same failure with a different agent and dataset. <b>Flagged as looping at step 14 of 40 shown (88 in the full run).</b></p><small>SWE-smith Trajectories, MIT</small></li><li><a href="weave-agent-tictactoe-r65.html">weave-agent-tictactoe-r65</a><p>An agent goes quiet for hours; the only run here with real timestamps. <b>Flagged as drifting at step 14 of 38 shown (234 in the full run).</b></p><small>weave-agent-traces-2025-11-05, CC0-1.0</small></li></ol>
 <footer><p>These pages are written by <code>drift-monitor report --html</code> from the
-committed excerpts in <code>evals/real/</code>, replaying recorded qwen3.5:9b verdicts
-(model output). Sources and licences: SWE-agent-trajectories by Nebius (CC-BY-4.0, Built
-with Llama), SWE-smith Trajectories (MIT), weave-agent traces by John David Pressman (CC0).
+committed excerpts in <code>evals/real/</code>, replaying recorded claude-haiku-5-5 verdicts
+(model output, run on 2026-12-09; the qwen3.5:9b local-run verdicts are replayable with
+<code>--replay-file evals/real/replay-qwen3.5-9b.json</code>). Sources and licences:
+SWE-agent-trajectories by Nebius (CC-BY-4.0, Built with Llama),
+SWE-smith Trajectories (MIT), weave-agent traces by John David Pressman (CC0).
 Details in <a href="../../SOURCES.md">SOURCES.md</a>. Rebuild with
 <code>uv run python scripts/build_demo.py</code>.</p></footer>
 </main></body></html>

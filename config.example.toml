@@ -19,7 +19,8 @@ judge = "claude-cli"
 judge_model = "claude-haiku-5-5"
 judge_command = "claude"   # claude-cli only
 judge_base_url = "http://localhost:11434/v1"   # openai/ollama only
-judge_api_key_env = ""     # openai only: name of an env var holding a bearer token
+judge_api_key_env = ""     # openai: env var holding a bearer token. anthropic: leave empty to use the SDK's
+                           # own credentials (ANTHROPIC_API_KEY or `ant auth login`); name a variable to use that instead
 judge_reasoning_effort = "none"   # openai only: "" to omit for providers that reject it
 judge_timeout = 180.0      # per call; a 9B local model on a busy laptop can take 1-2 minutes
 judge_concurrency = 4

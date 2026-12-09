@@ -38,7 +38,7 @@ from .readers import READERS as _READERS
 #: Used by ``demo --judge ollama`` when no model is given.
 DEFAULT_LOCAL_MODEL = "qwen3.5:9b"
 #: The recorded qwen3.5:9b verdicts that ``eval`` replays, inside its --dir.
-REAL_REPLAY = "replay-qwen3.5-9b.json"
+REAL_REPLAY = "replay-claude-haiku-5-5.json"
 READER_NAMES = tuple(_READERS)
 
 if TYPE_CHECKING:
@@ -626,7 +626,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="{replay,scripted,ollama,claude-cli,anthropic}",
         help="replay = a recorded qwen3.5:9b run, offline (default); scripted = canned "
         "verdicts; ollama = a local model live (any OpenAI-compatible server: also "
-        "accepts openai, openai-compat); claude-cli/anthropic = Claude",
+        "accepts openai, openai-compat); claude-cli = Claude Code login; anthropic = Messages "
+        "API (credentials: ANTHROPIC_API_KEY, or run 'ant auth login')",
     )
     demo.add_argument(
         "--scenario",
@@ -673,7 +674,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("replay", *JUDGE_BACKENDS, *JUDGE_ALIASES),
         default="replay",
         metavar="{replay,ollama,claude-cli,anthropic}",
-        help="replay = the recorded qwen3.5:9b run, offline (default); ollama = live",
+        help="replay = the recorded run, offline (default: Claude, see --replay-file for the "
+        "qwen3.5:9b one); ollama = live local model; anthropic = live Claude "
+        "(set ANTHROPIC_API_KEY or run 'ant auth login')",
     )
     ev.add_argument("--model", help=f"judge model for a live run (ollama: {DEFAULT_LOCAL_MODEL})")
     ev.add_argument("--record", type=Path, metavar="FILE", help="save a live run's verdicts")
@@ -691,7 +694,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("replay", *JUDGE_BACKENDS, *JUDGE_ALIASES),
         default="replay",
         metavar="{replay,ollama,claude-cli,anthropic}",
-        help="replay = the recorded qwen3.5:9b run, offline (default); ollama = live",
+        help="replay = the recorded run, offline (default: Claude, see --replay-file for the "
+        "qwen3.5:9b one); ollama = live local model; anthropic = live Claude "
+        "(set ANTHROPIC_API_KEY or run 'ant auth login')",
     )
     rp.add_argument("--model", help=f"judge model for a live run (ollama: {DEFAULT_LOCAL_MODEL})")
     rp.add_argument("--replay-file", type=Path, metavar="FILE", help="replay FILE instead")

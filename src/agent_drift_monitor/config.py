@@ -64,7 +64,7 @@ class Config:
     judge_model: str = "claude-haiku-5-5"
     judge_command: str = "claude"  # binary for the claude-cli backend
     judge_base_url: str = "http://localhost:11434/v1"  # openai backend (Ollama by default)
-    judge_api_key_env: str = ""  # openai backend: env var holding a bearer token, if any
+    judge_api_key_env: str = ""  # env var with a key (openai: bearer; anthropic: overrides SDK)
     judge_reasoning_effort: str = "none"  # openai backend: "" to omit the parameter
     judge_timeout: float = 180.0  # local models on a busy machine can take minutes
     judge_concurrency: int = 4

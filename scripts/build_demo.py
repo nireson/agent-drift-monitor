@@ -3,7 +3,7 @@
     uv run python scripts/build_demo.py
 
 Each report is written by `drift-monitor report`, replaying the committed
-qwen3.5:9b verdicts on a committed public trajectory. Open docs/demo/index.html
+Claude Haiku 5.5 verdicts on a committed public trajectory. Open docs/demo/index.html
 directly, or serve the folder (for example on GitHub Pages).
 """
 
@@ -31,7 +31,7 @@ PICKS = [
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    judge = ReplayJudge(load_recording(REAL / "replay-qwen3.5-9b.json"))
+    judge = ReplayJudge(load_recording(REAL / "replay-claude-haiku-5-5.json"))
     note = f"replayed {judge.model} verdicts recorded {judge.recorded_on}"
     items = []
     for case_id, blurb in PICKS:
@@ -57,12 +57,15 @@ def main() -> None:
 <div class="kicker">Agent drift monitor &middot; demo</div>
 <h1>Example run reports</h1>
 <p class="lede">Three real, public coding-agent runs, each checked by the monitor with a
-small local model. Open one to see the steps, the step where it was flagged, and why.</p>
+small Claude model (claude-haiku-5-5, recorded 2026-12-09).
+Open one to see the steps, the step where it was flagged, and why.</p>
 <ol class="idx">{"".join(items)}</ol>
 <footer><p>These pages are written by <code>drift-monitor report --html</code> from the
-committed excerpts in <code>evals/real/</code>, replaying recorded qwen3.5:9b verdicts
-(model output). Sources and licences: SWE-agent-trajectories by Nebius (CC-BY-4.0, Built
-with Llama), SWE-smith Trajectories (MIT), weave-agent traces by John David Pressman (CC0).
+committed excerpts in <code>evals/real/</code>, replaying recorded claude-haiku-5-5 verdicts
+(model output, run on 2026-12-09; the qwen3.5:9b local-run verdicts are replayable with
+<code>--replay-file evals/real/replay-qwen3.5-9b.json</code>). Sources and licences:
+SWE-agent-trajectories by Nebius (CC-BY-4.0, Built with Llama),
+SWE-smith Trajectories (MIT), weave-agent traces by John David Pressman (CC0).
 Details in <a href="../../SOURCES.md">SOURCES.md</a>. Rebuild with
 <code>uv run python scripts/build_demo.py</code>.</p></footer>
 </main></body></html>

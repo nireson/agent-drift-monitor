@@ -83,7 +83,9 @@ the reader to run as the log is written. See [adapting.md](adapting.md).
     reusing your Claude Code login. No API key.
   - `openai` (alias `ollama`): any OpenAI-compatible endpoint with
     JSON-schema constrained output. Defaults to a local Ollama server.
-  - `anthropic`: Messages API with structured outputs.
+  - `anthropic`: Messages API with structured outputs. Credentials come from the
+    SDK's own chain: `ANTHROPIC_API_KEY`, or a login from `ant auth login`; with
+    neither, the judge says so. `judge_api_key_env` names another variable to use.
   - `replay`: answers prompts from a recorded real-model run (the default for
     `demo` and `eval`).
   - `scripted`: offline rule-based judge for tests and `demo --judge scripted`.

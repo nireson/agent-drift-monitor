@@ -3,15 +3,16 @@
 I ran the monitor on 23 real runs by three public agents (SWE-agent on
 Llama 3.1 models, SWE-agent on Claude 3.7 Sonnet and GPT-4o via SWE-smith,
 and weave-agent). Each run was scored against labels fixed before any model
-saw it. The judge is qwen3.5:9b, running locally through Ollama.
+saw it. The tables below are qwen3.5:9b, running locally through Ollama. The
+[Claude Haiku 5.5 run](#claude-haiku-55-same-runs-2026-12-09) comes first.
 
 <picture>
   <source media="(max-width: 600px)" srcset="real-loop.png">
-  <img src="real-demo.gif" alt="drift-monitor on real public runs: a Llama 3.1 SWE-agent run looping on 'mkdir.git' flagged at call 7, a resolved Claude 3.7 Sonnet run left alone, a weave-agent run flagged as stuck before a 6 h 42 min silence, and the scores">
+  <img src="real-demo.gif" alt="drift-monitor on real public runs: a Llama 3.1 SWE-agent run looping on 'mkdir.git' flagged at call 7, a resolved Claude 3.7 Sonnet run left alone, a weave-agent run flagged before a 6 h 42 min silence, and the Claude and qwen3.5:9b scores">
 </picture>
 
-Replayed qwen3.5:9b verdicts on public trajectories (the run `drift-monitor eval`
-replays). Agent lines are the agents' own calls and outputs, clipped; the
+Replayed claude-haiku-5-5 verdicts (2026-12-09) on public trajectories (the run
+`drift-monitor eval` replays). Agent lines are the agents' own calls and outputs, clipped; the
 reasons and nudges are model output. Credits: nebius/SWE-agent-trajectories
 (CC-BY-4.0, Built with Llama), SWE-smith trajectories (MIT), weave-agent traces
 (CC0); see [SOURCES.md](../SOURCES.md). The SWE runs have no timestamps, so the
@@ -21,15 +22,41 @@ monitor's clock for them is synthetic. [Phone-width still](real-loop.png) ·
 Reproduce it offline in about a second, from the recorded verdicts:
 
 ```bash
-uv run drift-monitor eval                 # replays evals/real/replay-qwen3.5-9b.json
+uv run drift-monitor eval                 # replays evals/real/replay-claude-haiku-5-5.json
+uv run drift-monitor eval --replay-file evals/real/replay-qwen3.5-9b.json   # the local run
 uv run drift-monitor eval --check-labels  # recompute every label from the transcripts
 uv run drift-monitor eval --judge ollama  # judge live with qwen3.5:9b instead
+uv run drift-monitor eval --judge anthropic --model claude-haiku-5-5   # live Claude, ~3 cents
 ```
 
 Rebuild the set from the raw public files with
 `python scripts/fetch_trajectories.py` and then
 `uv run --with pyarrow python scripts/build_real_set.py`. Sources and licences
 are in [SOURCES.md](../SOURCES.md).
+
+## Claude Haiku 5.5, same runs (2026-12-09)
+
+`claude-haiku-5-5` through the `anthropic` backend, one run on the current
+readers and prompt, nothing changed afterwards. It is not strictly held out:
+the readers were fixed after qwen's first run on these same 23 runs. Log:
+[`run-live-claude-haiku-5-5.txt`](../evals/real/run-live-claude-haiku-5-5.txt);
+verdicts: `replay-claude-haiku-5-5.json` (what `drift-monitor eval` replays);
+every call's token usage: `usage-claude-haiku-5-5.jsonl`.
+
+| Label | Cases | Flagged at all | First flag had the right type | False alarms |
+|-------|-------|----------------|-------------------------------|--------------|
+| loop  | 11 | 11 | 9 (looping) | - |
+| stall | 2  | 2  | 0 (stuck) | - |
+| ok (resolved controls) | 10 | 0 | - | 0 |
+
+89 judge calls, none failed; 255,093 input and 11,506 output tokens, no cache
+reads or writes; $0.0313 at $0.10 / $0.50 per million tokens; 149 s of call
+time. The misses on type: two SWE-agent loops called "drifting" at call 14
+(pyflakes, asv), and both stalls (first flag "looping" or "drifting"; "stuck"
+came once the silence started). Compared with qwen3.5:9b run 2 (same code),
+Claude had no false alarm (qwen flagged a resolved Claude 3.7 Sonnet run as
+drifting) and called two Claude 3.7 Sonnet loops "looping" at calls 52 and 60
+where qwen said "drifting" at 13 and 24. Single cases, one run each.
 
 ## Headline (run 1, held out)
 

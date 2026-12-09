@@ -24,13 +24,14 @@ from the config defaults, and the source is named.
 
 ## What it costs
 
-From the real-trajectory run
-([`evals/real/run-live-qwen3.5-9b.txt`](../evals/real/run-live-qwen3.5-9b.txt),
-with token counts in
-[`replay-qwen3.5-9b.json`](../evals/real/replay-qwen3.5-9b.json)):
-one judge call reads about **1,650 input tokens** and writes about **70**.
-At Claude Haiku 5.5 list prices ($0.10 / $0.50 per million tokens, see
-`cost.py`), that is about **$0.0002 per call**.
+Measured on Claude Haiku 5.5 over the real-trajectory run
+([`evals/real/usage-claude-haiku-5-5.jsonl`](../evals/real/usage-claude-haiku-5-5.jsonl),
+89 calls, 2026-12-09): one judge call reads about **2,900 input tokens** and
+writes about **130**. At $0.10 / $0.50 per million tokens (see `cost.py`; no
+prompt caching was used) that is about **$0.00035 per call**, **$0.031** for
+the whole run. The qwen3.5:9b run
+([`run-live-qwen3.5-9b.txt`](../evals/real/run-live-qwen3.5-9b.txt)) counted
+about 1,700 input tokens per call with its own tokenizer.
 
 An agent that changes on every pass is judged at most 40 times an hour at the
 default 90 s interval. That comes to **under 1 cent per busy agent-hour** on

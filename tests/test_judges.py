@@ -179,6 +179,51 @@ def test_anthropic_judge_errors_and_refusals_raise() -> None:
         AnthropicJudge("m", client=refused).judge("p")
 
 
+class _AuthenticationError(Exception):
+    """Stands in for anthropic.AuthenticationError (matched by class name)."""
+
+
+_AuthenticationError.__name__ = "AuthenticationError"
+
+
+def test_anthropic_judge_missing_credentials_message() -> None:
+    no_creds = TypeError(
+        "Could not resolve authentication method. Expected one of api_key, auth_token, "
+        "or credentials to be set."
+    )
+    for exc in (no_creds, _AuthenticationError("401 invalid x-api-key")):
+        with pytest.raises(JudgeError, match="ANTHROPIC_API_KEY or run 'ant auth login'"):
+            AnthropicJudge("m", client=fake_client(error=exc)).judge("p")
+    # other TypeErrors are ordinary failures, not credential problems
+    with pytest.raises(JudgeError, match="API request failed"):
+        AnthropicJudge("m", client=fake_client(error=TypeError("bad arg"))).judge("p")
+
+
+def test_anthropic_client_built_without_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    anthropic = pytest.importorskip("anthropic")
+    seen: list[dict[str, Any]] = []
+
+    def fake(**kw: Any) -> object:
+        seen.append(kw)
+        return object()
+
+    monkeypatch.setattr(anthropic, "Anthropic", fake)
+    AnthropicJudge("m", timeout=5.0)
+    assert seen == [{"timeout": 5.0}]  # no api_key: the SDK's own chain decides
+
+
+def test_anthropic_explicit_key_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    anthropic = pytest.importorskip("anthropic")
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: seen.append(kw) or object())
+    monkeypatch.setenv("MY_CLAUDE_KEY", "sk-test")
+    AnthropicJudge("m", api_key_env="MY_CLAUDE_KEY")
+    assert seen[0]["api_key"] == "sk-test"
+    monkeypatch.delenv("MY_CLAUDE_KEY")
+    with pytest.raises(JudgeError, match=r"\$MY_CLAUDE_KEY is not set"):
+        AnthropicJudge("m", api_key_env="MY_CLAUDE_KEY")
+
+
 # -- OpenAI-compatible (Ollama) ---------------------------------------------
 
 

@@ -10,7 +10,7 @@ What is committed from them is converted, cut-down excerpts:
 - `evals/real/transcripts/*.jsonl`: 23 runs turned into Claude Code transcripts, each text field cut to 1,200 characters and email addresses replaced with `<email>`;
 - `tests/fixtures/real/*.json`: three short slices of raw records used as test fixtures;
 - `docs/real-demo.gif`, `docs/real-demo.png`, `docs/real-loop.png`: derived images, rendered by `scripts/render_real.py` from three of those excerpts (`swe-agent-dvc-7497-r3061`, `swe-smith-textfsm-r6`, `weave-agent-tictactoe-r65`) plus the scores on all 23. They quote the agents' own calls and outputs (clipped) and the recorded qwen3.5:9b verdicts, which are model output. Each image carries the source credits.
-- `docs/report-desktop.png`, `docs/report-phone.png`, `docs/term-report.png`, `docs/term-eval.png` and `docs/demo/*.html`: real output of `drift-monitor report` and `drift-monitor eval` on the excerpts `swe-agent-dvc-7497-r3061`, `swe-smith-dvc-pr4613-r708` and `weave-agent-tictactoe-r65`, replaying recorded qwen3.5:9b verdicts (model output). Each report page carries its source's credit and licence; `scripts/build_demo.py` rebuilds the pages.
+- `docs/report-desktop.png`, `docs/report-phone.png`, `docs/term-report.png`, `docs/term-eval.png` and `docs/demo/*.html`: real output of `drift-monitor report` and `drift-monitor eval` on the excerpts `swe-agent-dvc-7497-r3061`, `swe-smith-dvc-pr4613-r708` and `weave-agent-tictactoe-r65`, replaying recorded claude-haiku-5-5 verdicts from 2026-12-09 (model output; the qwen3.5:9b verdicts are in `evals/real/replay-qwen3.5-9b.json`). Each report page carries its source's credit and licence; `scripts/build_demo.py` rebuilds the pages.
 
 None of these sources endorses this project.
 
