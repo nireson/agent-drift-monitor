@@ -6,6 +6,15 @@
 
 A background supervisor that reads coding-agent transcripts and asks a small, cheap model one question about each agent: is it still doing what it was asked? It flags agents that drift, loop or get stuck, and writes a one-line nudge to get them back.
 
+<p align="center">
+  <img src="docs/report-desktop.png" alt="HTML run report for a Llama 3.1 SWE-agent run: flagged as looping at step 7 of 40, with the repeat counter, the judge's reason and the timeline" width="62%">
+  <img src="docs/report-phone.png" alt="The same report on a phone" width="26%">
+</p>
+
+<img src="docs/term-report.png" alt="Terminal: drift-monitor report on the same run, showing the repeated call, the flag at step 7, the evidence and the model's nudge" width="100%">
+
+`drift-monitor report <run> --html out.html` writes a static page like the one above for any run: a summary, the step where the monitor flagged it, the check that fired, and the timeline. Live demo: [docs/demo/](docs/demo/) (will be published on GitHub Pages). The shots are real runs on the public trajectories below, replaying recorded qwen3.5:9b verdicts (model output).
+
 <picture>
   <source media="(max-width: 600px)" srcset="docs/real-loop.png">
   <img src="docs/real-demo.gif" alt="drift-monitor on real public runs: a Llama 3.1 SWE-agent run looping on 'mkdir.git' flagged at call 7 of 398, a resolved Claude 3.7 Sonnet run left alone, a weave-agent run flagged as stuck before a 6 h 42 min silence, and the scores">
@@ -19,6 +28,7 @@ Replayed qwen3.5:9b verdicts on public agent trajectories (nebius SWE-agent, CC-
 gh repo clone nireson/agent-drift-monitor && cd agent-drift-monitor
 uv sync
 uv run drift-monitor eval     # the real-trajectory evaluation, replayed offline (~1 s)
+uv run drift-monitor report swe-agent-dvc-7497-r3061   # one real run, step by step
 uv run drift-monitor demo     # five synthetic agents, replayed offline (~5 s)
 uv run drift-monitor watch    # supervise the Claude Code agents on this machine
 ```
@@ -36,7 +46,10 @@ I converted 23 runs from three public datasets (SWE-agent on Llama 3.1, SWE-agen
 | 1, held out | 11/11 (7) | 2/2 | 0 | [run-1-heldout](evals/real/run-1-heldout-qwen3.5-9b.txt) |
 | 2, after reader fixes, not held out | 11/11 (8) | 2/2 | 1 | [run-live](evals/real/run-live-qwen3.5-9b.txt) |
 
-`drift-monitor eval` replays run 2. Run 1's raw verdicts are committed too (`evals/real/replay-run-1-heldout-qwen3.5-9b.json`), but they answer prompts from the reader before its fixes, so the current code cannot replay them.
+`drift-monitor eval` replays run 2 (tail of its real output below).
+
+<img src="docs/term-eval.png" alt="Terminal: tail of drift-monitor eval, with the confusion table and counters-vs-judge lines" width="100%">
+ Run 1's raw verdicts are committed too (`evals/real/replay-run-1-heldout-qwen3.5-9b.json`), but they answer prompts from the reader before its fixes, so the current code cannot replay them.
 
 **Counters vs the judge.** The free counters (no model call) fired on 9 of 11 loops but also on 3 of 10 resolved runs, because agents legitimately re-run tests. In run 1 the judge removed those 3 false alarms and caught the 2 loops the counters missed. The judge's weak spot is the verdict type: it read one agent's fix as "drifting" because the GitHub issue ended with "Thoughts?". That case is [examined in full](docs/real-trajectories.md#misjudgment-examined-a-fix-called-drift).
 

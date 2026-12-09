@@ -12,6 +12,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import __version__
 from .config import JUDGE_ALIASES, JUDGE_BACKENDS, Config, ConfigError, default_config_path
@@ -39,6 +40,9 @@ DEFAULT_LOCAL_MODEL = "qwen3.5:9b"
 #: The recorded qwen3.5:9b verdicts that ``eval`` replays, inside its --dir.
 REAL_REPLAY = "replay-qwen3.5-9b.json"
 READER_NAMES = tuple(_READERS)
+
+if TYPE_CHECKING:
+    from .judges import Judge
 
 Command = Callable[[Config, argparse.Namespace], int]
 
@@ -173,7 +177,7 @@ def cmd_interventions(cfg: Config, args: argparse.Namespace) -> int:
 
 def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
     from .demo import run_demo
-    from .judges import Judge, JudgeError, make_judge
+    from .judges import JudgeError, make_judge
     from .judges.replay import RecordingJudge, ReplayJudge, load_recording
 
     if args.verbose:
@@ -219,10 +223,46 @@ def cmd_demo(cfg: Config, args: argparse.Namespace) -> int:
     return 1 if st.calls and st.errors == st.calls else 0
 
 
+def _eval_judge(cfg: Config, args: argparse.Namespace, directory: Path) -> tuple[Judge, str] | None:
+    """The judge for ``eval`` and ``report``: the committed replay, or a live model.
+
+    Prints the problem and returns None if it cannot be set up.
+    """
+    from .judges import JudgeError, make_judge
+    from .judges.replay import RecordingJudge, ReplayJudge, load_recording
+
+    judge: Judge
+    if args.judge == "replay":
+        path = args.replay_file or directory / REAL_REPLAY
+        try:
+            judge = ReplayJudge(load_recording(path))
+        except (OSError, ValueError, JudgeError) as exc:
+            print(f"judge error: cannot load the recording: {exc}", file=sys.stderr)
+            return None
+        note = f"replayed {judge.model} verdicts recorded {judge.recorded_on} ({path})"
+    else:
+        cfg.judge = args.judge
+        model = args.model
+        try:
+            cfg.validate()
+            if cfg.judge == "openai" and not model and cfg.judge_model.startswith("claude"):
+                model = DEFAULT_LOCAL_MODEL
+            judge = make_judge(cfg, model=model)
+        except (ConfigError, JudgeError) as exc:
+            print(f"judge error: {exc}", file=sys.stderr)
+            return None
+        if problem := _preflight(judge):
+            print(f"judge error: {problem}", file=sys.stderr)
+            return None
+        note = f"live judge {getattr(judge, 'model', judge.name)}"
+        if getattr(args, "record", None):
+            judge = RecordingJudge(judge)
+    return judge, note
+
+
 def cmd_eval(cfg: Config, args: argparse.Namespace) -> int:
     """Score the monitor on real public trajectories (evals/real) against fixed labels."""
-    from .judges import Judge, JudgeError, make_judge
-    from .judges.replay import RecordingJudge, ReplayJudge, load_recording
+    from .judges.replay import RecordingJudge
     from .realeval import CASES_FILE, check_labels, run_eval
 
     directory: Path = args.dir
@@ -238,32 +278,10 @@ def cmd_eval(cfg: Config, args: argparse.Namespace) -> int:
     if args.check_labels:
         print("every committed label matches the label rule")
         return 0
-    judge: Judge
-    if args.judge == "replay":
-        path = args.replay_file or directory / REAL_REPLAY
-        try:
-            judge = ReplayJudge(load_recording(path))
-        except (OSError, ValueError, JudgeError) as exc:
-            print(f"judge error: cannot load the recording: {exc}", file=sys.stderr)
-            return 2
-        note = f"replayed {judge.model} verdicts recorded {judge.recorded_on} ({path})"
-    else:
-        cfg.judge = args.judge
-        model = args.model
-        try:
-            cfg.validate()
-            if cfg.judge == "openai" and not model and cfg.judge_model.startswith("claude"):
-                model = DEFAULT_LOCAL_MODEL
-            judge = make_judge(cfg, model=model)
-        except (ConfigError, JudgeError) as exc:
-            print(f"judge error: {exc}", file=sys.stderr)
-            return 2
-        if problem := _preflight(judge):
-            print(f"judge error: {problem}", file=sys.stderr)
-            return 2
-        note = f"live judge {getattr(judge, 'model', judge.name)}"
-        if args.record:
-            judge = RecordingJudge(judge)
+    chosen = _eval_judge(cfg, args, directory)
+    if chosen is None:
+        return 2
+    judge, note = chosen
     print(f"drift-monitor eval: real public trajectories in {directory}")
     print(f"judge: {note}")
     print("labels: set by a fixed rule before judging (realeval.label_lines); sources: SOURCES.md")
@@ -277,6 +295,37 @@ def cmd_eval(cfg: Config, args: argparse.Namespace) -> int:
     if errors:
         print(f"\n{plural(errors, 'judge call')} failed", file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_report(cfg: Config, args: argparse.Namespace) -> int:
+    """Replay one trajectory and show where the monitor flagged it (terminal or HTML)."""
+    from .report import build_report, find_case, render_html, render_text
+
+    try:
+        case, directory = find_case(args.trace, args.dir)
+    except (FileNotFoundError, ValueError, KeyError) as exc:
+        print(f"report error: {exc}", file=sys.stderr)
+        return 2
+    chosen = _eval_judge(cfg, args, args.dir)
+    if chosen is None:
+        return 2
+    judge, note = chosen
+    try:
+        rep = build_report(case, directory, judge, note)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"report error: {exc}", file=sys.stderr)
+        return 2
+    if any(p.error for p in rep.result.points):
+        err = next(p.error for p in rep.result.points if p.error)
+        print(f"report error: the judge failed on this run: {err}", file=sys.stderr)
+        return 1
+    if args.html:
+        args.html.write_text(render_html(rep), encoding="utf-8")
+        print(f"wrote {args.html}")
+        return 0
+    for line in render_text(rep, Style(use_color()), term_width()):
+        print(line)
     return 0
 
 
@@ -629,6 +678,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--check-labels", action="store_true", help="only recompute labels from the transcripts"
     )
     ev.add_argument("--note", help="a line for the log header (e.g. which run this is)")
+    rp = add("report", cmd_report, "replay one trajectory and show where it was flagged")
+    rp.add_argument("trace", help="a case id from evals/real/cases.json, or a transcript .jsonl")
+    rp.add_argument("--html", type=Path, metavar="FILE", help="write a static HTML report to FILE")
+    rp.add_argument("--dir", type=Path, default=Path("evals/real"), help="default evals/real")
+    rp.add_argument(
+        "--judge",
+        choices=("replay", *JUDGE_BACKENDS, *JUDGE_ALIASES),
+        default="replay",
+        metavar="{replay,ollama,claude-cli,anthropic}",
+        help="replay = the recorded qwen3.5:9b run, offline (default); ollama = live",
+    )
+    rp.add_argument("--model", help=f"judge model for a live run (ollama: {DEFAULT_LOCAL_MODEL})")
+    rp.add_argument("--replay-file", type=Path, metavar="FILE", help="replay FILE instead")
     conv = add("convert", cmd_convert, "convert another agent's logs to Claude Code transcripts")
     conv.add_argument("--format", required=True, choices=sorted(READER_NAMES))
     conv.add_argument("input", type=Path, help="JSONL file, one agent run per line")

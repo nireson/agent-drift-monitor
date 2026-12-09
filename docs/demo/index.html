@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>agent-drift-monitor: example run reports</title>
+<style>
+:root{--ink:#1d1b18;--mute:#6b665e;--rule:#e3ded4;--paper:#fbf9f4;--card:#fff;
+--flag:#a4260f;--flagbg:#fbece7;--ok:#2f6b3f;--note:#8a5a00;--noteBg:#fbf3dc;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+--serif:Charter,"Iowan Old Style",Georgia,serif;
+--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.55 var(--serif)}
+main{max-width:860px;margin:0 auto;padding:40px 20px 56px}
+.kicker{font:600 12px var(--sans);letter-spacing:.09em;text-transform:uppercase;color:var(--mute)}
+h1{font:600 30px/1.2 var(--serif);margin:.2em 0 .3em;overflow-wrap:anywhere}
+.lede{font-size:21px;line-height:1.4;margin:0 0 1.2em}
+.lede b{color:var(--flag)}
+.lede.calm b{color:var(--ok)}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 22px;margin:0 0 8px;
+padding:14px 0;border-block:1px solid var(--rule);font:14.5px/1.45 var(--sans)}
+dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere}
+h2{font:600 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--mute);
+margin:34px 0 10px}
+.card{background:var(--card);border:1px solid var(--rule);border-left:4px solid var(--flag);
+padding:14px 18px;border-radius:2px}
+.check{font:14.5px/1.5 var(--sans);margin:0 0 6px}
+.check span{display:inline-block;min-width:16.5em;color:var(--mute)}
+.check code{font:13px var(--mono);background:var(--flagbg);padding:1px 5px;border-radius:2px}
+blockquote{margin:12px 0 0;padding:0 0 0 14px;border-left:2px solid var(--rule)}
+blockquote small{display:block;font:11.5px var(--sans);letter-spacing:.06em;
+text-transform:uppercase;color:var(--mute)}
+.goal{font-size:15px;color:var(--mute)}
+ol{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule)}
+li{display:grid;grid-template-columns:3.2em 1fr;gap:0 10px;padding:7px 8px;
+border-bottom:1px solid var(--rule);font:13px/1.45 var(--mono)}
+li .n{color:var(--mute);text-align:right}
+li .c{overflow-wrap:anywhere}li .t{color:var(--mute)}
+li .r{grid-column:2;color:var(--mute);overflow-wrap:anywhere}
+li.err .r{color:var(--note)}
+li.ev{background:var(--flagbg)}li.ev .c{color:var(--flag)}
+li.flag{box-shadow:inset 4px 0 var(--flag)}
+.pill{grid-column:2;margin-top:3px;font:12px var(--sans);color:var(--mute)}
+.pill b{font-weight:600}.pill .f{color:var(--flag);font-weight:700}
+li.fold,li.gap{display:block;color:var(--mute);font:13px var(--sans);padding:6px 8px 6px 66px}
+li.gap{background:var(--noteBg);color:var(--note);font-weight:600}
+footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--rule);
+font:13.5px/1.5 var(--sans);color:var(--mute)}
+footer a{color:inherit}
+@media(max-width:560px){body{font-size:16px}h1{font-size:24px}.lede{font-size:18px}
+dl{grid-template-columns:1fr;gap:0}dt{margin-top:8px}.check span{display:block;min-width:0}
+li{grid-template-columns:2.4em 1fr}li.fold,li.gap{padding-left:8px}}
+
+.idx li{display:block;padding:16px 0;font:17px/1.5 var(--serif)}
+.idx a{font:600 19px var(--mono);color:var(--flag)}
+.idx p{margin:4px 0}.idx small{font:13px var(--sans);color:var(--mute)}
+</style></head><body><main>
+<div class="kicker">Agent drift monitor &middot; demo</div>
+<h1>Example run reports</h1>
+<p class="lede">Three real, public coding-agent runs, each checked by the monitor with a
+small local model. Open one to see the steps, the step where it was flagged, and why.</p>
+<ol class="idx"><li><a href="swe-agent-dvc-7497-r3061.html">swe-agent-dvc-7497-r3061</a><p>A coding agent repeats one mistyped command. <b>Flagged as looping at step 7 of 40 shown (398 in the full run).</b></p><small>SWE-agent-trajectories, CC-BY-4.0</small></li><li><a href="swe-smith-dvc-pr4613-r708.html">swe-smith-dvc-pr4613-r708</a><p>The same failure with a different agent and dataset. <b>Flagged as looping at step 14 of 40 shown (88 in the full run).</b></p><small>SWE-smith Trajectories, MIT</small></li><li><a href="weave-agent-tictactoe-r65.html">weave-agent-tictactoe-r65</a><p>An agent goes quiet for hours; the only run here with real timestamps. <b>Flagged as stuck at step 7 of 38 shown (234 in the full run).</b></p><small>weave-agent-traces-2025-11-05, CC0-1.0</small></li></ol>
+<footer><p>These pages are written by <code>drift-monitor report --html</code> from the
+committed excerpts in <code>evals/real/</code>, replaying recorded qwen3.5:9b verdicts
+(model output). Sources and licences: SWE-agent-trajectories by Nebius (CC-BY-4.0, Built
+with Llama), SWE-smith Trajectories (MIT), weave-agent traces by John David Pressman (CC0).
+Details in <a href="../../SOURCES.md">SOURCES.md</a>. Rebuild with
+<code>uv run python scripts/build_demo.py</code>.</p></footer>
+</main></body></html>

@@ -338,7 +338,7 @@ def summary_frame(results: list[CaseResult], cols: int) -> list[str]:
     out = [sgr(f"All {n} real runs", BOLD)]
     out += wrap(
         "",
-        "15 SWE-agent (Llama 3.1), 6 SWE-smith (Claude 3.7 Sonnet, GPT-4o), 2 weave-agent. "
+        "13 SWE-agent (Llama 3.1), 8 SWE-smith (Claude 3.7 Sonnet, GPT-4o), 2 weave-agent. "
         "Labels were set by a fixed rule and committed before any model call.",
         cols,
         DIM,
