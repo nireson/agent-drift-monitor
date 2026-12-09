@@ -59,7 +59,7 @@ What I saw: Claude left all 10 controls alone, where qwen flagged a resolved Cla
 
 <img src="docs/term-eval.png" alt="Terminal: tail of drift-monitor eval, the Claude run" width="100%">
 
-**Cost.** A Claude Haiku 5.5 check reads about 2,900 input tokens and writes about 130: $0.00035 at $0.10 / $0.50 per million (no caching used), under a cent per busy agent-hour. Local models cost $0 but run slower. Idle or unchanged agents are not re-judged. [Operations: cost, thresholds, false alarms, rollout](docs/operations.md)
+**Cost.** A Claude Haiku 5.5 check reads about 2,900 input tokens and writes about 130: $0.00035 at $0.10 / $0.50 per million (no caching used), about 1.4 cents per busy agent-hour at most. Local models cost $0 but run slower. Idle or unchanged agents are not re-judged. [Operations: cost, thresholds, false alarms, rollout](docs/operations.md)
 
 ## Quickstart
 

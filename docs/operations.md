@@ -34,7 +34,7 @@ the whole run. The qwen3.5:9b run
 about 1,700 input tokens per call with its own tokenizer.
 
 An agent that changes on every pass is judged at most 40 times an hour at the
-default 90 s interval. That comes to **under 1 cent per busy agent-hour** on
+default 90 s interval. That comes to **about 1.4 cents per busy agent-hour** (40 x $0.00035) on
 Haiku, and $0 on a local model. Agents that are idle, finished or unchanged
 cost nothing, because no call is made. On the local qwen3.5:9b, calls
 averaged **3.1 s** in run 1 (the `seconds` fields in the recording), on a Mac
