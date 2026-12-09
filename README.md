@@ -13,7 +13,7 @@ A background supervisor that reads coding-agent transcripts and asks a small, ch
 
 <img src="docs/term-report.png" alt="Terminal: drift-monitor report on the same run" width="100%">
 
-`drift-monitor report <run> --html out.html` writes a static page like the one above for any run. Demo pages: [docs/demo/](docs/demo/). All shots are real output on the public trajectories below, replaying recorded **claude-haiku-5-5** verdicts from 2026-12-09.
+`drift-monitor report <run> --html out.html` writes a static page like the one above for any run. **Live demo: [run reports](https://nireson.github.io/agent-drift-monitor/demo/)**. All shots are real output on the public trajectories below, replaying recorded **claude-haiku-5-5** verdicts from 2026-12-09.
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/real-loop.png">
