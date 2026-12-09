@@ -321,7 +321,11 @@ def cmd_report(cfg: Config, args: argparse.Namespace) -> int:
         print(f"report error: the judge failed on this run: {err}", file=sys.stderr)
         return 1
     if args.html:
-        args.html.write_text(render_html(rep), encoding="utf-8")
+        try:
+            args.html.write_text(render_html(rep), encoding="utf-8")
+        except OSError as exc:
+            print(f"report error: cannot write {args.html}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
         print(f"wrote {args.html}")
         return 0
     for line in render_text(rep, Style(use_color()), term_width()):

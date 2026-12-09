@@ -79,10 +79,7 @@ class Trajectory:
 
 #: Email addresses are replaced in written transcripts: logs of real runs can
 #: carry people's addresses (package metadata, git config, issue text).
-_EMAIL = re.compile(
-    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*"
-    r"\.(?:com|org|net|edu|gov|io|dev|ai|co|uk|de|fr|ru|cn|jp|me|info|us|ca|au)\b"
-)
+_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}\b")
 
 
 def redact(text: str) -> str:
@@ -230,7 +227,12 @@ def write_transcript(
         if s.text.strip():
             blocks.append({"type": "text", "text": clip(s.text, max_text)})
         blocks.append(
-            {"type": "tool_use", "id": call_id, "name": s.tool, "input": _clip_input(s.tool_input)}
+            {
+                "type": "tool_use",
+                "id": call_id,
+                "name": clip(s.tool, 80),
+                "input": _clip_input(s.tool_input),
+            }
         )
         line("assistant", blocks, ts)
         if s.result is not None:

@@ -22,6 +22,7 @@ from typing import Any
 from . import __version__, realeval
 from .dashboard import VERDICT_GLYPH, VERDICT_WORD, Style, plural, sanitize
 from .judges import Judge
+from .readers.base import redact
 from .realeval import CaseResult, Point
 from .transcript import parse_timestamp
 
@@ -59,6 +60,9 @@ ATTRIBUTION: dict[str, dict[str, str]] = {
 #: Identical consecutive calls past this many are folded into one row.
 FOLD_AFTER = 3
 CLIP = 240
+#: Tool names and judge text are untrusted too, so they are cut like the rest.
+TOOL_CLIP = 40
+MODEL_CLIP = 1200
 
 
 @dataclass
@@ -148,7 +152,7 @@ def steps_of(lines: list[dict[str, Any]]) -> list[Step]:
                 raw = f"{block.get('name')} " + json.dumps(block.get("input"), sort_keys=True)
                 step = Step(
                     n=len(steps) + 1,
-                    tool=str(block.get("name") or "tool"),
+                    tool=_clip(redact(str(block.get("name") or "tool")), TOOL_CLIP),
                     call=_call_text(block.get("input")),
                     result="",
                     is_error=False,
@@ -298,7 +302,7 @@ def _checks(rep: Report) -> list[tuple[str, str]]:
         out.append(
             ("Stall check (no model call)", "no new activity for longer than the stall time")
         )
-    word = VERDICT_WORD.get(p.verdict, p.verdict)
+    word = _clip(VERDICT_WORD.get(p.verdict, p.verdict), TOOL_CLIP)
     out.append(("Judge (model call)", f"{word}, confidence {p.confidence:.2f}"))
     if p.relabelled:
         out.append(("Engine override", p.relabelled))
@@ -314,7 +318,7 @@ def headline_parts(rep: Report) -> tuple[str, str]:
             "Left alone",
             f": the monitor judged this run {plural(n, 'time')} and never flagged it.",
         )
-    word = VERDICT_WORD.get(p.verdict, p.verdict)
+    word = _clip(VERDICT_WORD.get(p.verdict, p.verdict), TOOL_CLIP)
     where = f"step {p.call}" + (", just before a long silence" if p.silence else "")
     of = f" of {rep.total_steps}"
     if rep.full_run_steps != rep.total_steps:
@@ -348,13 +352,13 @@ def _wrap(text: str, width: int, indent: str) -> list[str]:
 def render_text(rep: Report, style: Style, width: int = 100) -> list[str]:
     c = rep.case
     p = rep.first_flag
-    out = [style.bold(f"drift-monitor report  {c['id']}"), ""]
-    out.append(f"  {headline(rep)}")
+    out = [style.bold(f"drift-monitor report  {_clip(c['id'], width)}"), ""]
+    out.append(f"  {_clip(headline(rep), MODEL_CLIP)}")
     out.append(
         style.dim(_clip(f"  label (fixed rule, set before judging): {label_line(rep)}", width))
     )
     out.append(style.dim(f"  monitor result vs label: {rep.outcome_word}"))
-    out.append(style.dim(f"  judge: {rep.judge_note}"))
+    out.append(style.dim(f"  judge: {_clip(rep.judge_note, MODEL_CLIP)}"))
     out.append("")
     point_at = rep.point_at
     for row in layout(rep):
@@ -376,19 +380,19 @@ def render_text(rep: Report, style: Style, width: int = 100) -> list[str]:
         if s.result:
             out.append(style.dim(f"             → {_clip(s.result, width - 17)}"))
         for pt in point_at.get(s.n, []):
-            tag = style.verdict(pt.verdict or "unclear")
+            tag = style.verdict(_clip(pt.verdict or "unclear", TOOL_CLIP))
             flag = style.red(" FLAG") if pt.flagged else ""
             out.append(f"        judged here: {tag} {pt.confidence:.2f}{flag}")
     if p:
         out.append("")
         out.append(style.bold("  Evidence"))
         for name, saw in _checks(rep):
-            out.append(f"    {name}: {saw}")
+            out.append(f"    {name}: {_clip(saw, MODEL_CLIP)}")
         out.append(style.dim("  Why (model output):"))
-        out.extend(style.dim(x) for x in _wrap(p.reasoning, width, "    "))
+        out.extend(style.dim(x) for x in _wrap(_clip(p.reasoning, MODEL_CLIP), width, "    "))
         if p.nudge:
             out.append(style.dim("  Nudge it would send (model output):"))
-            out.extend(style.dim(x) for x in _wrap(p.nudge, width, "    "))
+            out.extend(style.dim(x) for x in _wrap(_clip(p.nudge, MODEL_CLIP), width, "    "))
     a = ATTRIBUTION.get(c["source"])
     if a:
         out.append("")
@@ -454,6 +458,8 @@ def _e(x: object) -> str:
 
 
 _VERDICT_NAME = re.compile(r"[^a-z_]")
+#: Outbound links get no access to this page (window.opener) and send no referrer.
+_REL = ' rel="noopener noreferrer"'
 
 
 def render_html(rep: Report) -> str:
@@ -482,19 +488,21 @@ def render_html(rep: Report) -> str:
     )
     if c.get("excerpt"):
         add(f"<dt>Excerpt</dt><dd>{_e(c['excerpt'])}</dd>")
-    add(f"<dt>Judge</dt><dd>{_e(rep.judge_note)}</dd>")
+    add(f"<dt>Judge</dt><dd>{_e(_clip(rep.judge_note, MODEL_CLIP))}</dd>")
     add("</dl>")
     if rep.goal:
         add(f'<p class="goal"><b>Task the agent was given:</b> {_e(rep.goal)}</p>')
     if p:
         add('<h2>Why it was flagged</h2><div class="card">')
         for name, saw in _checks(rep):
+            saw = _clip(saw, MODEL_CLIP)
             add(f'<p class="check"><span>{_e(name)}</span><code>{_e(saw)}</code></p>')
-        add(f"<blockquote><small>Reason, model output</small>{_e(p.reasoning)}</blockquote>")
+        why = _clip(p.reasoning, MODEL_CLIP)
+        add(f"<blockquote><small>Reason, model output</small>{_e(why)}</blockquote>")
         if p.nudge:
             add(
                 f"<blockquote><small>Nudge it would send, model output</small>"
-                f"{_e(p.nudge)}</blockquote>"
+                f"{_e(_clip(p.nudge, MODEL_CLIP))}</blockquote>"
             )
         add("</div>")
     elif rep.result.points:
@@ -502,7 +510,7 @@ def render_html(rep: Report) -> str:
         last = rep.result.points[-1]
         add(
             "<blockquote><small>Last check, model output</small>"
-            f"{_e(last.reasoning)}</blockquote></div>"
+            f"{_e(_clip(last.reasoning, MODEL_CLIP))}</blockquote></div>"
         )
     add("<h2>Timeline</h2><ol>")
     for row in layout(rep):
@@ -538,8 +546,9 @@ def render_html(rep: Report) -> str:
     add("</ol><footer>")
     if a:
         add(
-            f'<p>Source data: <a href="{_e(a["url"])}">{_e(a["title"])}</a> by {_e(a["creator"])}, '
-            f'licensed <a href="{_e(a["license_url"])}">{_e(a["license"])}</a>. {_e(a["note"])} '
+            f'<p>Source data: <a href="{_e(a["url"])}"{_REL}>{_e(a["title"])}</a> '
+            f'by {_e(a["creator"])}, licensed <a href="{_e(a["license_url"])}"{_REL}>'
+            f"{_e(a['license'])}</a>. {_e(a['note'])} "
             "Changes: converted to Claude Code transcript format, long runs cut to an excerpt, "
             "text clipped, email addresses removed"
             + ("; timestamps are synthetic (30 s per step)." if not c.get("timed") else ".")

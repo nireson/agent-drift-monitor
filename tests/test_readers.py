@@ -25,6 +25,7 @@ from agent_drift_monitor.readers.base import (
     Trajectory,
     clip,
     looks_like_error,
+    redact,
     session_id_for,
 )
 from conftest import FIXTURES
@@ -299,3 +300,27 @@ def test_every_reader_is_registered_and_round_trips() -> None:
         for raw in text.split("\n"):
             if raw:
                 assert transcript.parse_line(raw).raw is not None
+
+
+def test_redact_any_tld() -> None:
+    for e in [
+        "alice@example.com",
+        "bob@example.ch",
+        "carol@uni.edu.au",
+        "dan@corp.nl",
+        "eve@startup.app",
+        "frank@x.se",
+        "grace@mail.in",
+        "h.i@sub.example.co.uk",
+    ]:
+        assert redact(f"mail {e} now") == "mail <email> now", e
+    assert redact("x = a @ b.T; pip install foo==1.0") == "x = a @ b.T; pip install foo==1.0"
+
+
+def test_written_tool_name_is_redacted_and_clipped() -> None:
+    traj = Trajectory(source="t", record_id="1", goal="g")
+    traj.steps = [Step(kind="tool", tool="send dan@corp.nl " + "x" * 500, result="ok")]
+    (use,) = [b for o in write_transcript(traj) for b in o["message"]["content"]
+              if isinstance(b, dict) and b.get("type") == "tool_use"]  # fmt: skip
+    assert "dan@corp.nl" not in use["name"] and "<email>" in use["name"]
+    assert len(use["name"]) <= 80

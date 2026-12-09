@@ -26,6 +26,7 @@ an alert under the default config.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -268,12 +269,30 @@ def load_cases(directory: Path) -> list[dict[str, Any]]:
 
 def read_lines(path: Path) -> list[dict[str, Any]]:
     out = []
-    for raw in path.read_text(encoding="utf-8").split("\n"):  # not splitlines: U+2028 is data
+    for n, raw in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):  # U+2028 is data
         if raw.strip():
             obj = json.loads(raw)
             if isinstance(obj, dict):
+                if obj.get("message") is not None and not isinstance(obj["message"], dict):
+                    raise ValueError(f"{path.name} line {n}: 'message' is not an object")
                 out.append(obj)
     return out
+
+
+_SAFE_STEM = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def session_stem(session_id: object) -> str:
+    """A file stem for a trace's session id that cannot leave its folder.
+
+    The id comes from the trace itself, so an absolute path or ``../`` in it
+    must not become part of a path: anything but letters, digits, ``_`` and
+    ``-`` is replaced by a hash of the id.
+    """
+    s = str(session_id)
+    if _SAFE_STEM.fullmatch(s):
+        return s
+    return "session-" + hashlib.sha256(s.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
 def case_config(root: Path, case: dict[str, Any]) -> Config:
@@ -310,7 +329,9 @@ def run_case(case: dict[str, Any], directory: Path, judge: Judge) -> CaseResult:
         cwd = str(lines[0].get("cwd") or "/workspace")
         folder = cfg.projects_dir / "".join(c if c.isalnum() else "-" for c in cwd)
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{lines[0].get('sessionId', case['id'])}.jsonl"
+        path = folder / f"{session_stem(lines[0].get('sessionId', case['id']))}.jsonl"
+        if path.resolve().parent != folder.resolve():
+            raise ValueError(f"unsafe session id in {case['file']}")
         written = 0
         streak = 0
         for cp in checkpoints(lines, cfg.stall_seconds):
